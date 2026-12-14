@@ -1,0 +1,75 @@
+name: Build and release
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release.yml']
+permissions:
+  contents: read
+concurrency:
+  group: gridbox-release
+  cancel-in-progress: false
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Rust toolchain
+        run: rustup default 1.90.0
+      - name: Test, build and sign Apple Silicon app
+        if: runner.os == 'macOS'
+        run: bash scripts/package-macos.sh
+      - name: Test and build Windows x64
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sdk = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\rc.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$sdk) { throw 'Windows SDK not found' }
+          $env:PATH = "$($sdk.DirectoryName);$env:PATH"
+          cargo test --release --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --release --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $v = (Get-Content Cargo.toml | Select-String '^version = ' | Select-Object -First 1).Line.Split('"')[1]
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/gridbox.exe Gridbox.exe
+          Compress-Archive -Path Gridbox.exe,THIRD_PARTY.md -DestinationPath "dist/Gridbox-$v-Windows-x64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ runner.os }}
+          path: dist/*.zip
+          if-no-files-found: error
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: dist
+      - name: Publish stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)
+          cd dist
+          test -s "Gridbox-$version-macOS-arm64.zip"
+          test -s "Gridbox-$version-Windows-x64.zip"
+          sha256sum *.zip > SHA256SUMS.txt
+          gh release create "v$version" --target "$GITHUB_SHA" --title "Gridbox v$version" --latest --notes-file ../RELEASE.md *.zip SHA256SUMS.txt

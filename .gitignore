@@ -1,0 +1,8 @@
+/target/
+/dist/
+*.rgba
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+Gridbox.html
