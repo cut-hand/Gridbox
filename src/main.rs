@@ -6,17 +6,36 @@ use rules::*;
 slint::include_modules!();
 
 mod batch;
+mod video;
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    mpsc, Arc,
+};
+#[derive(Default)]
+struct Progress {
+    total: AtomicUsize,
+    done: AtomicUsize,
+}
+struct Loading {
+    progress: Arc<Progress>,
+    rx: mpsc::Receiver<Result<State, String>>,
+}
+
 use batch::*;
 use slint::winit_030::{winit::event::WindowEvent, WinitWindowAccessor, WinitWindowEventResult};
 use std::{collections::HashSet, fs, path::PathBuf};
 #[derive(Default)]
 struct State {
+    pending: Option<(i32, Batch, bool)>,
+    job: Option<Job>,
+    loading: Option<Loading>,
     dir: PathBuf,
     items: Vec<String>,
     meta: Vec<Info>,
     occupied: HashSet<String>,
     previous: Option<Batch>,
     plan: Vec<Step>,
+    edits: std::collections::HashMap<String, String>,
 }
 fn invalid(n: &str) -> bool {
     let base = n.split('.').next().unwrap_or("").to_ascii_uppercase();
@@ -32,6 +51,16 @@ fn invalid(n: &str) -> bool {
 }
 
 fn preview(ui: &AppWindow, d: &mut State) {
+    if let Some(job) = &d.loading {
+        let n = job.progress.total.load(Ordering::Relaxed);
+        let i = job.progress.done.load(Ordering::Relaxed);
+        ui.set_summary(if n == 0 {
+            "正在读取目录…".into()
+        } else {
+            format!("正在加载 {i} / {n}").into()
+        });
+        return;
+    }
     let a = ui.get_first();
     let b = ui.get_second();
     let folder = ui.get_page() == 2;
@@ -45,11 +74,12 @@ fn preview(ui: &AppWindow, d: &mut State) {
     };
     let mut message = None;
     let mut out: Vec<_> = if line {
-        lines(
+        edited_lines(
             &d.items,
             ui.get_names().as_str(),
             ui.get_keep(),
             &d.occupied,
+            &d.edits,
         )
     } else {
         d.items
@@ -75,6 +105,13 @@ fn preview(ui: &AppWindow, d: &mut State) {
             ui.get_digits().clamp(1, 8) as usize,
         );
     }
+    if !line {
+        for (old, row) in d.items.iter().zip(&mut out) {
+            if let Some(new) = d.edits.get(old) {
+                *row = (new.clone(), if new == old { "不变" } else { "手动" });
+            }
+        }
+    }
     let mut targets = HashSet::new();
     let mut conflicts = HashSet::new();
     if !line {
@@ -95,7 +132,8 @@ fn preview(ui: &AppWindow, d: &mut State) {
         if !line && conflicts.contains(&key(&new)) {
             status = "重名"
         }
-        if folder && key(old) != key(&new) && d.occupied.contains(&key(&new)) {
+        if (folder || status == "手动") && key(old) != key(&new) && d.occupied.contains(&key(&new))
+        {
             status = "已占用"
         }
         let error = matches!(
@@ -112,10 +150,23 @@ fn preview(ui: &AppWindow, d: &mut State) {
                 hash: String::new(),
             })
         }
+        let info = &d.meta[rows.len()];
+        let display = if ui.get_page() == 1
+            && rule.mode == 11
+            && matches!(status, "未识别" | "不变" | "可用")
+        {
+            info.color.as_deref().unwrap_or(if info.reason.is_empty() {
+                "不支持"
+            } else {
+                info.reason
+            })
+        } else {
+            status
+        };
         rows.push(Entry {
             old: old.as_str().into(),
             proposed: new.into(),
-            status: status.into(),
+            status: display.into(),
             invalid: error,
         });
     }
@@ -137,6 +188,14 @@ fn preview(ui: &AppWindow, d: &mut State) {
         e.into()
     } else if bad {
         "请先处理重名或无效名称".into()
+    } else if ui.get_page() == 1 && rule.mode == 11 {
+        let found = d.meta.iter().filter(|m| m.color.is_some()).count();
+        format!(
+            "识别 {found}/{} 项 · {} 项待修改",
+            d.items.len(),
+            d.plan.len()
+        )
+        .into()
     } else if line {
         format!(
             "{} 个文件 · {} 行 · {} 项待修改",
@@ -155,11 +214,32 @@ fn alert(s: &str) {
         .set_description(s)
         .show();
 }
-fn load(ui: &AppWindow, d: &mut State, paths: Vec<PathBuf>, scan: bool) -> Result<(), String> {
+fn start_load(ui: &AppWindow, d: &mut State, paths: Vec<PathBuf>, scan: Option<bool>) {
     if paths.is_empty() {
-        return Ok(());
+        return;
     }
-    let folder = ui.get_page() == 2;
+    let page = ui.get_page();
+    *d = State::default();
+    preview(ui, d);
+    let (tx, rx) = mpsc::channel();
+    let progress = Arc::new(Progress::default());
+    d.loading = Some(Loading {
+        progress: progress.clone(),
+        rx,
+    });
+    preview(ui, d);
+    std::thread::spawn(move || {
+        let scan = scan.unwrap_or_else(|| page != 2 && paths.len() == 1 && paths[0].is_dir());
+        let _ = tx.send(load(page, paths, scan, &progress));
+    });
+}
+fn load(
+    page: i32,
+    paths: Vec<PathBuf>,
+    scan: bool,
+    progress: &Arc<Progress>,
+) -> Result<State, String> {
+    let folder = page == 2;
     let dir = if scan {
         paths[0].clone()
     } else {
@@ -180,6 +260,9 @@ fn load(ui: &AppWindow, d: &mut State, paths: Vec<PathBuf>, scan: bool) -> Resul
     let mut items = vec![];
     let mut seen = HashSet::new();
     for p in entries {
+        if Arc::strong_count(progress) == 1 {
+            return Err("已取消".into());
+        }
         if p.parent() != Some(dir.as_path()) {
             return Err("一次仅处理同一个目录中的项目".into());
         }
@@ -210,59 +293,64 @@ fn load(ui: &AppWindow, d: &mut State, paths: Vec<PathBuf>, scan: bool) -> Resul
     }
     items.sort_by(|a, b| natural(a, b));
     let occupied = occupants(&dir)?;
-    let meta = items
-        .iter()
-        .map(|n| {
-            if ui.get_page() == 1 {
-                Info::read(&dir.join(n), true)
-            } else {
-                Info::default()
-            }
-        })
-        .collect();
-    *d = State {
+    progress.total.store(items.len(), Ordering::Relaxed);
+    let mut meta = Vec::with_capacity(items.len());
+    for n in &items {
+        if Arc::strong_count(progress) == 1 {
+            return Err("已取消".into());
+        }
+        meta.push(if page == 1 {
+            Info::read(&dir.join(n), true)
+        } else {
+            Info::default()
+        });
+        progress.done.fetch_add(1, Ordering::Relaxed);
+    }
+    Ok(State {
         dir,
         items,
         meta,
         occupied,
         ..Default::default()
-    };
-    preview(ui, d);
-    Ok(())
+    })
 }
-fn execute(ui: &AppWindow, d: &mut State, kind: i32) -> Result<(), String> {
-    let mut batch = match kind {
-        0 => Batch {
-            dir: d.dir.clone(),
-            folder: ui.get_page() == 2,
-            steps: d.plan.clone(),
-        },
-        1 => d.previous.clone().ok_or("没有可撤销的记录")?,
-        _ => {
-            let Some(dir) = rfd::FileDialog::new()
-                .set_title("选择行序重命名时的原文件夹")
-                .pick_folder()
-            else {
-                return Ok(());
-            };
-            let mut saves: Vec<_> = fs::read_dir(&dir)
-                .map_err(|e| e.to_string())?
-                .flatten()
-                .filter(|e| e.file_name().to_string_lossy().starts_with(BACK))
-                .map(|e| e.path())
-                .filter(|p| p.join("journal.json").is_file())
-                .collect();
-            saves.sort();
-            let mut result = Err("此目录没有可用的 Gridbox 行序备份".to_string());
-            for path in saves.iter().rev() {
-                result = Batch::restore(&dir, path);
-                if result.is_ok() {
-                    break;
-                }
-            }
-            result?
-        }
-    };
+enum Outcome {
+    Ready(Batch),
+    Done(Batch, HashSet<String>),
+}
+struct Job {
+    activity: Arc<Activity>,
+    rx: mpsc::Receiver<Result<Outcome, String>>,
+    kind: i32,
+}
+fn launch(
+    ui: &AppWindow,
+    d: &mut State,
+    kind: i32,
+    work: impl FnOnce(&Activity) -> Result<Outcome, String> + Send + 'static,
+) {
+    let (tx, rx) = mpsc::channel();
+    let activity = Arc::new(Activity::default());
+    ui.set_percent(0);
+    ui.set_active_file("".into());
+    ui.set_detail_text("".into());
+    ui.set_job_title(["正在重命名", "正在撤销", "正在恢复"][kind as usize].into());
+    ui.set_popup(8);
+    ui.set_notice("正在准备…".into());
+    d.job = Some(Job {
+        activity: activity.clone(),
+        rx,
+        kind,
+    });
+    std::thread::spawn(move || {
+        let _ = tx.send(work(&activity));
+    });
+}
+fn fail(ui: &AppWindow, e: String) {
+    ui.set_notice(e.into());
+    ui.set_popup(9);
+}
+fn confirm(ui: &AppWindow, d: &mut State, batch: Batch, kind: i32) {
     let backup = kind == 0 && ui.get_page() == 3;
     let path = batch.dir.display();
     let prompt = format!(
@@ -278,55 +366,163 @@ fn execute(ui: &AppWindow, d: &mut State, kind: i32) -> Result<(), String> {
         batch
             .steps
             .iter()
-            .take(4)
+            .take(3)
             .map(|s| format!("{} → {}", s.old, s.new))
             .collect::<Vec<_>>()
             .join("\n")
     );
-    if rfd::MessageDialog::new()
-        .set_title("确认文件操作")
-        .set_description(prompt)
-        .set_buttons(rfd::MessageButtons::OkCancel)
-        .show()
-        != rfd::MessageDialogResult::Ok
-    {
-        return Ok(());
+
+    ui.set_offer_verify(kind == 0 && !batch.folder);
+    d.pending = Some((kind, batch, backup));
+    ui.set_notice(prompt.into());
+    ui.set_popup(7);
+}
+fn request(ui: &AppWindow, d: &mut State, kind: i32) {
+    if d.job.is_some() || d.loading.is_some() {
+        return;
     }
-    batch.execute(backup)?;
-    let map: std::collections::HashMap<_, _> =
-        batch.steps.iter().map(|s| (&s.old, &s.new)).collect();
-    if kind == 2 {
-        d.dir = batch.dir.clone();
-        d.items = batch.steps.iter().map(|s| s.new.clone()).collect();
-        d.meta = vec![Info::default(); d.items.len()];
-    } else {
-        for n in &mut d.items {
-            if let Some(changed) = map.get(n) {
-                *n = (*changed).clone()
+    match kind {
+        0 if !d.plan.is_empty() => confirm(
+            ui,
+            d,
+            Batch {
+                dir: d.dir.clone(),
+                folder: ui.get_page() == 2,
+                steps: d.plan.clone(),
+            },
+            0,
+        ),
+        1 => {
+            if let Some(batch) = d.previous.clone() {
+                confirm(ui, d, batch, 1)
             }
         }
+        2 => {
+            let Some(dir) = rfd::FileDialog::new()
+                .set_title("选择行序重命名时的原文件夹")
+                .pick_folder()
+            else {
+                return;
+            };
+            launch(ui, d, 2, move |activity| {
+                activity.stage("正在读取行序备份".into());
+                let mut saves: Vec<_> = fs::read_dir(&dir)
+                    .map_err(|e| e.to_string())?
+                    .flatten()
+                    .filter(|e| e.file_name().to_string_lossy().starts_with(BACK))
+                    .map(|e| e.path())
+                    .filter(|p| p.join("journal.json").is_file())
+                    .collect();
+                saves.sort();
+                let mut result = Err("此目录没有可用的 Gridbox 行序备份".to_string());
+                for path in saves.iter().rev() {
+                    result = Batch::read_backup(&dir, path, activity);
+                    if result.is_ok() {
+                        break;
+                    }
+                }
+
+                result.map(Outcome::Ready)
+            });
+        }
+        3 if ui.get_popup() == 7 => {
+            let Some((kind, mut batch, backup)) = d.pending.take() else {
+                return;
+            };
+            let verify = kind == 0 && !batch.folder && ui.get_verify_content();
+            launch(ui, d, kind, move |activity| {
+                batch.run(backup, verify, activity)?;
+                activity.stage("正在刷新目录".into());
+                let occupied = occupants(&batch.dir).unwrap_or_default();
+                Ok(Outcome::Done(batch, occupied))
+            });
+        }
+        _ => {
+            d.pending = None;
+            ui.set_popup(0);
+        }
     }
-    d.previous = if kind == 1 {
-        None
-    } else {
-        Some(batch.reversed())
+}
+fn poll_job(ui: &AppWindow, d: &mut State) {
+    let Some(job) = &d.job else { return };
+    let kind = job.kind;
+    let result = match job.rx.try_recv() {
+        Ok(r) => r,
+        Err(mpsc::TryRecvError::Disconnected) => Err("后台操作中断，请检查文件夹".into()),
+        Err(mpsc::TryRecvError::Empty) => {
+            let (pct, stage, file, detail) = job.activity.snapshot();
+            ui.set_percent(pct);
+            ui.set_active_file(file.into());
+            ui.set_detail_text(detail.into());
+            if !stage.is_empty() {
+                ui.set_notice(stage.into());
+            }
+            return;
+        }
     };
-    d.occupied = occupants(&d.dir).unwrap_or_default();
-    ui.set_names("".into());
-    if ui.get_page() != 3 {
-        mode(ui, 0);
-        ui.set_first("".into());
+    d.job = None;
+    match result {
+        Err(e) => fail(ui, e),
+        Ok(Outcome::Ready(batch)) => confirm(ui, d, batch, kind),
+        Ok(Outcome::Done(batch, occupied)) => {
+            ui.set_job_title(["重命名完成", "撤销完成", "恢复完成"][kind as usize].into());
+            ui.set_percent(100);
+            ui.set_notice(
+                format!("已完成 {} / {} 项", batch.steps.len(), batch.steps.len()).into(),
+            );
+            ui.set_active_file(
+                batch
+                    .steps
+                    .last()
+                    .map(|s| s.new.as_str())
+                    .unwrap_or("")
+                    .into(),
+            );
+            ui.set_detail_text("".into());
+            let weak = ui.as_weak();
+            slint::Timer::single_shot(std::time::Duration::from_millis(440), move || {
+                if let Some(ui) = weak.upgrade() {
+                    if ui.get_popup() == 8 && ui.get_percent() == 100 {
+                        ui.set_popup(0)
+                    }
+                }
+            });
+            d.edits.clear();
+            let map: std::collections::HashMap<_, _> =
+                batch.steps.iter().map(|s| (&s.old, &s.new)).collect();
+            if kind == 2 {
+                d.dir = batch.dir.clone();
+                d.items = batch.steps.iter().map(|s| s.new.clone()).collect();
+                d.meta = vec![Info::default(); d.items.len()];
+            } else {
+                for n in &mut d.items {
+                    if let Some(changed) = map.get(n) {
+                        *n = (*changed).clone()
+                    }
+                }
+            }
+            d.previous = if kind == 1 {
+                None
+            } else {
+                Some(batch.reversed())
+            };
+            d.occupied = occupied;
+            ui.set_names("".into());
+            if ui.get_page() != 3 {
+                mode(ui, 0);
+                ui.set_first("".into());
+            }
+            preview(ui, d);
+            ui.set_summary(
+                format!(
+                    "已{} {} 项",
+                    ["重命名", "撤销", "恢复"][kind as usize],
+                    batch.steps.len()
+                )
+                .into(),
+            );
+        }
     }
-    preview(ui, d);
-    ui.set_summary(
-        format!(
-            "已{} {} 项",
-            ["重命名", "撤销", "恢复"][kind as usize],
-            batch.steps.len()
-        )
-        .into(),
-    );
-    Ok(())
 }
 fn mode(ui: &AppWindow, m: i32) {
     let (a, b) = match m {
@@ -361,10 +557,104 @@ fn main() -> Result<(), slint::PlatformError> {
     #[cfg(target_os = "macos")]
     ui.set_ui_font("PingFang SC".into());
     let state = Rc::new(RefCell::new(State::default()));
+    let guard = ui.as_weak();
+    ui.window().on_close_requested(move || {
+        if guard.upgrade().is_some_and(|u| u.get_popup() == 8) {
+            slint::CloseRequestResponse::KeepWindowShown
+        } else {
+            slint::CloseRequestResponse::HideWindow
+        }
+    });
     let weak = ui.as_weak();
     let access = move || (weak.unwrap(), state.clone());
     let get = access.clone();
+    let poll = slint::Timer::default();
+    poll.start(
+        slint::TimerMode::Repeated,
+        std::time::Duration::from_millis(100),
+        move || {
+            let (ui, state) = get();
+            let Ok(mut d) = state.try_borrow_mut() else {
+                return;
+            };
+            if d.job.is_some() {
+                poll_job(&ui, &mut d);
+                return;
+            }
+            let Some(job) = &d.loading else { return };
+            let result = match job.rx.try_recv() {
+                Ok(r) => r,
+                Err(mpsc::TryRecvError::Empty) => {
+                    preview(&ui, &mut d);
+                    return;
+                }
+                Err(_) => Err("加载中断".into()),
+            };
+            d.loading = None;
+            match result {
+                Ok(data) => {
+                    *d = data;
+                    preview(&ui, &mut d);
+                }
+                Err(e) => {
+                    preview(&ui, &mut d);
+                    drop(d);
+                    alert(&e);
+                }
+            }
+        },
+    );
+    let debounce = Rc::new(slint::Timer::default());
+    let queue = Rc::new(RefCell::new(Vec::<PathBuf>::new()));
+    let clear_pending = {
+        let timer = debounce.clone();
+        let q = queue.clone();
+        move || {
+            timer.stop();
+            q.borrow_mut().clear();
+        }
+    };
+    let cancel = clear_pending.clone();
+    let get = access.clone();
+    ui.on_clear_list(move || {
+        cancel();
+        let (ui, state) = get();
+        let mut d = state.borrow_mut();
+        *d = State::default();
+        preview(&ui, &mut d);
+    });
+    let cancel = clear_pending.clone();
+    let get = access.clone();
+    ui.on_edit_name(move |old, new, reset| {
+        use slint::Model;
+        let (ui, state) = get();
+        let mut d = state.borrow_mut();
+        let Some(i) = d.items.iter().position(|x| x == old.as_str()) else {
+            return "列表已更新，请重新选择".into();
+        };
+        if !reset && !safe(new.as_str()) {
+            return "名称为空、过长或含非法字符".into();
+        }
+        let previous = d.edits.remove(old.as_str());
+        if !reset {
+            d.edits.insert(old.to_string(), new.to_string());
+        }
+        preview(&ui, &mut d);
+        let row = ui.get_rows().row_data(i).unwrap();
+        if !reset && row.invalid {
+            d.edits.remove(old.as_str());
+            if let Some(v) = previous {
+                d.edits.insert(old.to_string(), v);
+            }
+            preview(&ui, &mut d);
+            return format!("目标名称{}，请修改", row.status).into();
+        }
+        ui.set_new_name(row.proposed);
+        "".into()
+    });
+    let get = access.clone();
     ui.on_choose(move |page| {
+        cancel();
         let (ui, state) = get();
         ui.set_page(page);
         ui.set_number_conflicts(true);
@@ -405,17 +695,14 @@ fn main() -> Result<(), slint::PlatformError> {
             dlg.pick_files()
         };
         if let Some(paths) = paths {
-            if let Err(e) = load(&ui, &mut d.borrow_mut(), paths, scan) {
-                alert(&e)
-            }
+            clear_pending();
+            start_load(&ui, &mut d.borrow_mut(), paths, Some(scan));
         }
     });
     let get = access.clone();
     ui.on_perform(move |kind| {
         let (ui, d) = get();
-        if let Err(e) = execute(&ui, &mut d.borrow_mut(), kind) {
-            alert(&e)
-        };
+        request(&ui, &mut d.borrow_mut(), kind);
     });
     let get = access.clone();
     ui.on_reorder(move |index, delta| {
@@ -431,8 +718,7 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         preview(&ui, &mut d);
     });
-    let queue = Rc::new(RefCell::new(Vec::new()));
-    let debounce = slint::Timer::default();
+
     ui.window().on_winit_window_event(move |_, event| {
         if let WindowEvent::DroppedFile(p) = event {
             queue.borrow_mut().push(p.clone());
@@ -447,10 +733,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     if ui.get_page() == 0 || ui.get_popup() != 0 || paths.is_empty() {
                         return;
                     }
-                    let scan = ui.get_page() != 2 && paths.len() == 1 && paths[0].is_dir();
-                    if let Err(e) = load(&ui, &mut d.borrow_mut(), paths, scan) {
-                        alert(&e)
-                    };
+                    start_load(&ui, &mut d.borrow_mut(), paths, None);
                 },
             );
         }

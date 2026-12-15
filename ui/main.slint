@@ -68,8 +68,15 @@ export component AppWindow inherits Window {
     in property <string> summary;
     in property <bool> can-run;
     in property <bool> can-undo;
+    private property <string> dji-status;
     private property <string> old-name;
-    private property <string> new-name;
+    in-out property <string> new-name;
+    private property <string> edit-error;
+    callback edit-name(string,string,bool) -> string;
+    function save-name(){
+        root.edit-error = root.edit-name(root.old-name,root.new-name,false);
+        if root.edit-error == "" {root.popup = 0;keys.focus();}
+    }
     in-out property <int> popup: 0;
     in-out property <int> name-case;
     in-out property <int> ext-case;
@@ -88,20 +95,30 @@ export component AppWindow inherits Window {
     in-out property <bool> keep: true;
     in property <string> location;
     callback pick(bool);
+    callback clear-list();
     callback perform(int);
+    in-out property <bool> verify-content: false;
+    in-out property <bool> offer-verify: false;
+    private property <bool> show-verify: root.popup == 7 && root.offer-verify;
+    in-out property <string> notice;
+    in-out property <int> percent;
+    in-out property <string> active-file;
+    in-out property <string> detail-text;
+    in-out property <string> job-title;
+    changed popup => {if root.popup >= 7 {keys.focus();}}
     callback reorder(int,int);
     forward-focus: keys;
     keys := FocusScope {
         key-pressed(e) => {
             if root.popup != 0 {
-                if e.text == Key.Escape { root.popup = 0; }
+                if e.text == Key.Escape && root.popup != 8 { if root.popup == 7 {root.perform(-1);} else {root.popup = 0;} }
                 return accept;
             }
             if root.page == 0 {
                 if e.text == Key.UpArrow || e.text == Key.DownArrow { root.selected = mod(root.selected + (e.text == Key.UpArrow ? 2 : 1),3); return accept; }
                 if e.text == Key.Return { root.choose(root.selected + 1); return accept; }
                 if e.text == "1" || e.text == "2" || e.text == "3" { root.selected = e.text == "1" ? 0 : e.text == "2" ? 1 : 2; root.choose(root.selected + 1); return accept; }
-            } else if e.text == Key.Escape { root.page = 0; return accept; }
+            } else if e.text == Key.Escape { root.clear-list(); root.page = 0; return accept; }
             return reject;
         }
     }
@@ -129,7 +146,7 @@ export component AppWindow inherits Window {
         }
         Rectangle { y: 338px; x: 0px; width: parent.width; height: 52px; background: #f7f8fa;
             Rectangle { y: 0px; width: parent.width; height: 1px; background: #e7e9ed; }
-            Label { x: 26px; y: 0px; height: 52px; text: "本地处理   ·   v1.0.0"; color: #6c7380; font-size: 12px; }
+            Label { x: 26px; y: 0px; height: 52px; text: "本地处理   ·   v1.0.1"; color: #6c7380; font-size: 12px; }
             KeyCap { x: parent.width - 224px; y: 15px; caption: "↑"; }
             KeyCap { x: parent.width - 196px; y: 15px; caption: "↓"; }
             Label { x: parent.width - 164px; height: 52px; text: "选择"; color: #606877; }
@@ -139,7 +156,7 @@ export component AppWindow inherits Window {
     }
     if page == 1 || page == 2 : Rectangle {
         width: parent.width; height: parent.height;
-        IconButton { x: 10px; y: 11px; glyph: @image-url("back.svg"); tapped => { root.page = 0; keys.focus(); } }
+        IconButton { x: 10px; y: 11px; glyph: @image-url("back.svg"); tapped => { root.clear-list(); root.page = 0; keys.focus(); } }
         ToolIcon { x: 48px; y: 12px; width: 28px; height: 28px; folder: root.page == 2; }
         Label { x: 86px; y: 0px; height: 52px; font-weight: 600; font-size: 16px; text: root.page == 1 ? "重命名文件" : "重命名文件夹"; }
         Action { x: 487px + root.extra; y: 11px; width: 69px; caption: "选目录"; tapped => { root.pick(true); } }
@@ -183,6 +200,7 @@ export component AppWindow inherits Window {
                 tap := TouchArea { mouse-cursor: pointer; clicked => { if root.mode != root.codes[i] {root.switch-mode(root.codes[i]);} keys.focus(); } }
             }
         }
+        Action { x: 291px + root.extra; y: 11px; width: 88px; caption: "清空列表"; tapped => { root.clear-list(); } }
         if root.page == 1 : Action { x: 388px + root.extra; y: 11px; width: 90px; caption: "通用设置"; tapped => { root.popup = 4; keys.focus(); } }
         if root.page == 1 : Rectangle {
             x: 176px; y: 52px; width: 504px + root.extra; height: 95px; background: #fafbfe;
@@ -193,7 +211,7 @@ export component AppWindow inherits Window {
             if root.mode == 7 : Action { x: 160px; y: 9px; width: 330px + root.extra; caption: "优先级   " + root.orders[root.priority] + "   ⇄";
                 tapped => {root.popup = 5; keys.focus();} }
             if root.mode >= 8 || root.mode == 5 : Label { x: 158px; y: 8px; height: 32px; width: 332px + root.extra; horizontal-alignment: right; color: #606e84; font-size: 12px;
-                text: root.mode == 8 ? "仅拍摄或媒体时间，缺失时保留原名" : root.mode == 9 ? "识别日期和 Unix 秒、毫秒时间戳" : root.mode == 10 ? "仅使用文件创建时间" : root.mode == 11 ? "仅对含色彩模式标记的文件生效" : "序号使用 {index}，点问号查看占位符"; }
+                text: root.mode == 8 ? "仅拍摄或媒体时间，缺失时保留原名" : root.mode == 9 ? "识别日期和 Unix 秒、毫秒时间戳" : root.mode == 10 ? "仅使用文件创建时间" : root.mode == 11 ? "已有相同后缀时保留原名" : "序号使用 {index}，点问号查看占位符"; }
             if root.mode >= 7 : Rectangle {
                 Label { x: 14px; y: 49px; height: 32px; text: root.mode == 11 ? "连接符" : "时间格式"; }
                 LineEdit { x: 84px; y: 49px; width: 406px + root.extra; height: 32px; text <=> root.first; edited(v) => {root.first = v;root.refresh();} }
@@ -218,7 +236,7 @@ export component AppWindow inherits Window {
             }
         }
         Rectangle { x: root.page == 1 ? 176px : 0px; y: 147px; width: root.width - self.x; height: 30px; background: #eff1f5;
-            for col[i] in ["原名称","新名称预览  ·  点击行查看详情","状态"] : Label { x: (i == 0 ? 0px : i == 1 ? root.extra / 2 : root.extra) + (root.page == 1 ? (i == 0 ? 14px : i == 1 ? 213px : 437px) : (i == 0 ? 49px : i == 1 ? 326px : 607px)); height: 30px; font-size: 12px; color: #606979; text: col; }
+            for col[i] in ["原名称","新名称预览  ·  点击行查看详情","状态"] : Label { x: (i == 0 ? 0px : i == 1 ? root.extra / 2 : root.extra) + (root.page == 1 ? (i == 0 ? 14px : i == 1 ? 213px : 437px) : (i == 0 ? 49px : i == 1 ? 326px : 607px)); height: 30px; font-size: 12px; color: #606979; text: root.page == 1 && root.mode == 11 && i == 2 ? "色彩模式" : col; }
         }
         ListView { x: root.page == 1 ? 176px : 0px; y: 177px; width: root.width - self.x; height: root.height - 234px;
         for entry[i] in root.rows : Rectangle {
@@ -228,9 +246,9 @@ export component AppWindow inherits Window {
             Label { x: root.page == 1 ? 14px : 49px; height: root.row-size; width: (root.page == 1 ? 167px : 225px) + root.extra / 2; text: entry.old; overflow: elide; }
             Image { x: (root.page == 1 ? 185px : 287px) + root.extra / 2; y: (root.row-size - self.height) / 2; width: 15px; height: 15px; source: @image-url("arrow.svg"); colorize: #9299a7; }
             Label { x: (root.page == 1 ? 213px : 326px) + root.extra / 2; height: root.row-size; width: (root.page == 1 ? 211px : 242px) + root.extra / 2; text: entry.proposed; overflow: elide; color: entry.invalid ? #bd4138 : root.accent; font-weight: 600; }
-            Label { x: (root.page == 1 ? 437px : 607px) + root.extra; height: root.row-size; text: entry.status; color: entry.invalid ? #bd4138 : entry.old == entry.proposed ? #767c85 : #087659; }
+            Label { x: (root.page == 1 ? 437px : 607px) + root.extra; height: root.row-size; width: 65px; overflow: elide; font-size: 11px; text: entry.status; color: entry.invalid ? #bd4138 : entry.old == entry.proposed ? #767c85 : #087659; }
             inspect := TouchArea { mouse-cursor: pointer;
-                clicked => { root.old-name = entry.old; root.new-name = entry.proposed; root.popup = 3; keys.focus(); }
+                clicked => { root.dji-status = entry.status; root.old-name = entry.old; root.new-name = entry.proposed; root.edit-error = ""; root.popup = 3; keys.focus(); }
             }
         }
         }
@@ -244,8 +262,9 @@ export component AppWindow inherits Window {
     if page == 3 : Rectangle {
         width: root.width; height: root.height;
         private property <length> side: min(320px, 188px + root.extra * 0.25);
-        IconButton { x: 10px; y: 11px; glyph: @image-url("back.svg"); tapped => {root.page = 0;keys.focus();} }
+        IconButton { x: 10px; y: 11px; glyph: @image-url("back.svg"); tapped => {root.clear-list(); root.page = 0;keys.focus();} }
         Label { x: 47px; y: 0px; height: 52px; text: "行序 · LineRename"; font-size: 16px; font-weight: 700; }
+        Action { x: root.width - 400px; y: 11px; width: 88px; caption: "清空列表"; tapped => { root.clear-list(); } }
         Action { x: root.width - 304px; y: 11px; width: 100px; caption: "从备份恢复"; tapped => { root.perform(2); } }
         Action { x: root.width - 194px; y: 11px; width: 74px; caption: "选目录"; tapped => {root.pick(true);} }
         Action { x: root.width - 112px; y: 11px; width: 74px; caption: "选文件"; tapped => {root.pick(false);} }
@@ -267,7 +286,7 @@ export component AppWindow inherits Window {
                     Label { x: 12px; width: (parent.width - 190px)/2; height: 42px; overflow: elide; text: row.old; }
                     Label { x: (parent.width - 143px)/2; width: (parent.width - 202px)/2; height: 42px; overflow: elide; text: row.proposed; color: #355ac7; }
                     Label { x: parent.width - 162px; height: 42px; text: row.status; color: row.invalid ? #b3452f : #098163; font-size: 12px; }
-                    TouchArea { x: 0px; width: parent.width - 94px; height: 42px; clicked => {root.old-name=row.old;root.new-name=row.proposed;root.popup=3;keys.focus();} }
+                    TouchArea { x: 0px; width: parent.width - 94px; height: 42px; clicked => {root.old-name=row.old;root.new-name=row.proposed;root.edit-error="";root.popup=3;keys.focus();} }
                     Action { x: parent.width - 87px; y: 6px; width: 32px; caption: "↑"; ready: i > 0; tapped => {root.reorder(i,-1);} }
                     Action { x: parent.width - 49px; y: 6px; width: 32px; caption: "↓"; ready: i + 1 < root.rows.length; tapped => {root.reorder(i,1);} }
                 }
@@ -287,7 +306,7 @@ export component AppWindow inherits Window {
             TouchArea {}
             Image { x: 32px; y: 21px; width: 54px; height: 54px; source: @image-url("../assets/Gridbox-128.png"); }
             Label { x: 100px; y: 27px; text: "方格工具箱  Gridbox"; font-size: 18px; font-weight: 700; }
-            Label { x: 100px; y: 54px; text: "v1.0.0  ·  正式版"; color: #666e7d; }
+            Label { x: 100px; y: 54px; text: "v1.0.1  ·  正式版"; color: #666e7d; }
             AboutSlint { x: 36px; y: 83px; width: 288px; height: 121px; }
             Action { x: 132px; y: 216px; width: 96px; primary: true; caption: "关闭"; tapped => { root.popup = 0;keys.focus(); } }
         }
@@ -327,11 +346,15 @@ export component AppWindow inherits Window {
         Rectangle { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; width: 576px; height: 204px; border-radius: 14px; background: white;
             TouchArea {}
             Label { x: 22px; y: 16px; text: "名称详情"; font-weight: 600; font-size: 16px; }
+            if root.page == 1 && root.mode == 11 : Label { x: 160px; y: 17px; width: 390px; horizontal-alignment: right; color: #47556e; text: "DJI 识别结果  ·  " + root.dji-status; overflow: elide; }
             Label { x: 22px; y: 54px; height: 32px; text: "原名称"; }
             Label { x: 22px; y: 98px; height: 32px; text: "新名称"; }
             LineEdit { x: 82px; y: 54px; width: 472px; height: 32px; read-only: true; text: root.old-name; }
-            LineEdit { x: 82px; y: 98px; width: 472px; height: 32px; read-only: true; text: root.new-name; }
-            Action { x: 470px; y: 152px; width: 84px; caption: "关闭"; primary: true; tapped => { root.popup = 0; keys.focus(); } }
+            LineEdit { x: 82px; y: 98px; width: 472px; height: 32px; text <=> root.new-name; edited(v) => {root.new-name=v;root.edit-error="";} accepted(v) => {root.new-name=v;root.save-name();} }
+            Label { x: 22px; y: 150px; height: 34px; width: 244px; font-size: 12px; color: root.edit-error == "" ? #687589 : #ba3030; text: root.edit-error == "" ? "应用到预览，确认后才修改磁盘" : root.edit-error; }
+            Action { x: 282px; y: 152px; width: 84px; caption: "还原"; tapped => { root.edit-error = root.edit-name(root.old-name,"",true); } }
+            Action { x: 376px; y: 152px; width: 84px; caption: "关闭"; tapped => { root.popup = 0; keys.focus(); } }
+            Action { x: 470px; y: 152px; width: 84px; caption: "应用"; primary: true; tapped => {root.save-name();} }
         }
     }
     if popup == 1 || popup == 2 : Rectangle {
@@ -348,13 +371,31 @@ export component AppWindow inherits Window {
                 tapped => { if root.popup == 2 { root.perform(0); } root.popup = 0; } }
         }
     }
+
+    if popup >= 7 : Rectangle {
+        width: parent.width; height: parent.height; background: #16264355;
+        TouchArea {}
+        Rectangle {
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            width: 540px; height: root.popup == 8 ? 186px : root.show-verify ? 354px : 292px; background: white; border-radius: 14px;
+            Label { x: 24px; y: 18px; font-weight: 700; font-size: 17px; text: root.popup == 7 ? "确认文件操作" : root.popup == 8 ? root.job-title : "操作未完成"; }
+            if root.popup == 8 : Rectangle {
+                x: 24px; width: parent.width - 48px; height: parent.height;
+                Label { x: 0px; y: 57px; width: parent.width; height: 22px; text: root.active-file; overflow: elide; color: #475569; }
+                Label { x: parent.width - 88px; y: 16px; width: 88px; height: 28px; text: root.percent + "%"; horizontal-alignment: right; font-weight: 700; font-size: 18px; color: root.percent == 100 ? #07815e : root.accent; }
+                Rectangle { y: 94px; height: 8px; width: parent.width; background: #e6eefb; border-radius: 4px;
+                    Rectangle { x: 0px; y: 0px; width: parent.width * root.percent / 100; height: parent.height; border-radius: 4px; background: root.percent == 100 ? #07815e : root.accent; }
+                }
+                Label { x: 0px; y: 115px; height: 22px; text: root.notice; font-weight: 600; color: root.percent == 100 ? #07815e : #243854; }
+                Label { y: 115px; width: parent.width; height: 22px; horizontal-alignment: right; text: root.detail-text; color: #475569; font-size: 12px; }
+                Label { x: 0px; y: 148px; font-size: 12px; color: #657389; text: root.percent == 100 ? "操作成功" : "处理期间请勿关闭程序或移动文件。"; }
+            }
+            if root.popup != 8 : TextEdit { x: 22px; y: 56px; width: 496px; height: 164px; read-only: true; text: root.notice; }
+            if root.show-verify : CheckBox { x: 24px; y: 227px; height: 30px; text: "校验文件内容（SHA-256）"; checked <=> root.verify-content; }
+            if root.show-verify : Label { x: 25px; y: 262px; height: 24px; color: #657389; font-size: 12px;
+                text: root.verify-content ? "完整读取文件，撤销时比对内容。大文件耗时较长。" : root.page == 3 ? "仍会复制完整备份，撤销时仅比对文件大小和时间。" : "跳过内容读取，撤销时仅比对文件大小和时间。"; }
+            if root.popup == 7 : Action {x: 320px; y: parent.height - 52px; width: 90px; caption: "取消"; tapped => {root.perform(-1);} }
+            if root.popup != 8 : Action {x: 422px; y: parent.height - 52px; width: 96px; primary: true; caption: root.popup == 7 ? "确认" : "关闭"; tapped => {if root.popup == 7 {root.perform(3);} else {root.popup=0;}} }
+        }
+    }
 }
-
-
-
-
-
-
-
-
-

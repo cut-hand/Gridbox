@@ -51,11 +51,21 @@ pub fn occupants(dir: &Path) -> Res<HashSet<String>> {
         })
         .collect()
 }
+#[cfg(test)]
 pub fn lines(
     names: &[String],
     text: &str,
     keep: bool,
     occupied: &HashSet<String>,
+) -> Vec<(String, &'static str)> {
+    edited_lines(names, text, keep, occupied, &HashMap::new())
+}
+pub fn edited_lines(
+    names: &[String],
+    text: &str,
+    keep: bool,
+    occupied: &HashSet<String>,
+    edits: &HashMap<String, String>,
 ) -> Vec<(String, &'static str)> {
     let input: Vec<_> = text
         .split(['\n', '\r'])
@@ -66,6 +76,18 @@ pub fn lines(
         .iter()
         .enumerate()
         .map(|(i, n)| {
+            if let Some(t) = edits.get(n) {
+                return (
+                    t.clone(),
+                    if !safe(t) {
+                        "无效"
+                    } else if n == t {
+                        "不变"
+                    } else {
+                        "可用"
+                    },
+                );
+            }
             let Some(&raw) = input.get(i) else {
                 return (n.clone(), "名称不足");
             };
@@ -121,10 +143,116 @@ pub fn lines(
     }
     rows
 }
-fn digest(p: &Path) -> Res<String> {
-    let mut file = File::open(p).map_err(|e| e.to_string())?;
+#[derive(Default)]
+pub struct Activity {
+    pub bytes: std::sync::atomic::AtomicU64,
+    current: std::sync::Mutex<Meter>,
+}
+#[derive(Default)]
+struct Meter {
+    stage: String,
+    file: String,
+    index: usize,
+    count: usize,
+    completed: usize,
+    units: usize,
+    finished: usize,
+    offset: u64,
+    length: u64,
+}
+impl Activity {
+    pub fn stage(&self, s: String) {
+        let mut m = self.current.lock().unwrap();
+        m.stage = s;
+        m.length = 0;
+    }
+    fn begin(&self, count: usize, passes: usize) {
+        *self.current.lock().unwrap() = Meter {
+            count,
+            units: count * passes,
+            ..Default::default()
+        };
+    }
+    fn item(&self, stage: &str, i: usize, name: &str) {
+        let mut m = self.current.lock().unwrap();
+        m.stage = stage.into();
+        m.file = name.into();
+        m.index = i + 1;
+        m.length = 0;
+    }
+    fn advance(&self, renamed: bool) {
+        let mut m = self.current.lock().unwrap();
+        m.finished += 1;
+        m.length = 0;
+        if renamed {
+            m.completed += 1;
+        }
+    }
+    pub fn snapshot(&self) -> (i32, String, String, String) {
+        let m = self.current.lock().unwrap();
+        let pos = self
+            .bytes
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .saturating_sub(m.offset);
+        let fraction = if m.length == 0 {
+            0.0
+        } else {
+            (pos as f64 / m.length as f64).min(1.0)
+        };
+        let pct = ((m.finished as f64 + fraction) * 100.0 / m.units.max(1) as f64).min(99.0) as i32;
+        let mut detail = if m.count == 0 {
+            String::new()
+        } else {
+            format!("第 {} / {} 项", m.index, m.count)
+        };
+        if m.length > 0 {
+            detail.push_str(&format!(
+                "   ·   {:.1} / {:.1} MB",
+                pos as f64 / 1e6,
+                m.length as f64 / 1e6
+            ));
+        } else if m.completed > 0 || m.stage == "写入新名称" {
+            detail.push_str(&format!("   ·   已完成 {} 项", m.completed));
+        }
+        (pct, m.stage.clone(), m.file.clone(), detail)
+    }
+    fn transfer(&self, mut file: File, mut out: impl Write) -> Res<()> {
+        use std::io::Read;
+        let length = file.metadata().map(|m| m.len()).unwrap_or(0);
+        {
+            let mut m = self.current.lock().unwrap();
+            m.length = length;
+            m.offset = self.bytes.load(std::sync::atomic::Ordering::Relaxed);
+        }
+        let mut buf = vec![0; 256 * 1024];
+        loop {
+            let n = match file.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e.to_string()),
+            };
+            out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+            self.bytes
+                .fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+        }
+        Ok(())
+    }
+}
+// A quick stamp avoids opening large files for ordinary renames.
+fn stamp(m: &fs::Metadata) -> Res<String> {
+    let modified = m.modified().map_err(|e| e.to_string())?;
+    Ok(format!(
+        "meta:{}:{:?}:{:?}",
+        m.len(),
+        modified,
+        m.created().ok()
+    ))
+}
+fn digest(p: &Path, activity: &Activity) -> Res<String> {
+    let file = File::open(p).map_err(|e| e.to_string())?;
     let mut h = Sha256::new();
-    io::copy(&mut file, &mut h).map_err(|e| e.to_string())?;
+    activity.transfer(file, &mut h)?;
     Ok(format!("{:x}", h.finalize()))
 }
 fn check(p: &Path, folder: bool) -> Res<fs::Metadata> {
@@ -202,10 +330,12 @@ impl Batch {
         }
         b
     }
-    fn validate(&self) -> Res<()> {
+    fn validate(&self, activity: &Activity) -> Res<()> {
         let mut old = HashSet::new();
         let mut targets = HashSet::new();
-        for x in &self.steps {
+        let originals: HashSet<_> = self.steps.iter().map(|s| s.old.as_str()).collect();
+        for (i, x) in self.steps.iter().enumerate() {
+            activity.item("检查文件", i, &x.old);
             if !safe(&x.old)
                 || !safe(&x.new)
                 || !old.insert(key(&x.old))
@@ -219,11 +349,17 @@ impl Batch {
                 && if self.folder {
                     format!("{:?}", m.created().ok()) != x.hash
                 } else {
-                    digest(&p)? != x.hash
+                    if x.hash.starts_with("meta:") {
+                        stamp(&m)? != x.hash
+                    } else {
+                        activity.item("校验文件内容", i, &x.old);
+                        digest(&p, activity)? != x.hash
+                    }
                 }
             {
                 return Err(format!("内容已变化，停止处理 {}", x.old));
             }
+            activity.advance(false);
         }
         for e in fs::read_dir(&self.dir).map_err(|e| e.to_string())? {
             let n = e
@@ -231,17 +367,27 @@ impl Batch {
                 .file_name()
                 .to_string_lossy()
                 .into_owned();
-            if targets.contains(&key(&n)) && !self.steps.iter().any(|x| x.old == n) {
+            if targets.contains(&key(&n)) && !originals.contains(n.as_str()) {
                 return Err(format!("目标已占用 {n}"));
             }
         }
         Ok(())
     }
+    #[cfg(test)]
     pub fn execute(&mut self, backup: bool) -> Res<()> {
+        self.run(backup, true, &Activity::default())
+    }
+    pub fn run(&mut self, backup: bool, verify: bool, activity: &Activity) -> Res<()> {
         if self.steps.is_empty() {
             return Err("没有待修改项".into());
         }
-        self.validate()?;
+        // Each file passes through validation, preparation and two atomic moves.
+        // Backup copy and backup verification are separate units when enabled.
+        activity.begin(
+            self.steps.len(),
+            4 + usize::from(backup) + usize::from(backup && verify),
+        );
+        self.validate(activity)?;
         let token = id();
         let save = self.dir.join(format!("{BACK}{token}"));
         if backup {
@@ -250,35 +396,55 @@ impl Batch {
         let mut records = vec![];
         for (i, x) in self.steps.iter_mut().enumerate() {
             let p = self.dir.join(&x.old);
+            activity.item("准备重命名", i, &x.old);
             if x.hash.is_empty() {
+                if verify && !self.folder {
+                    activity.item("校验原文件", i, &x.old);
+                }
                 x.hash = if self.folder {
                     format!("{:?}", check(&p, true)?.created().ok())
+                } else if !verify {
+                    stamp(&check(&p, false)?)?
                 } else {
-                    digest(&p)?
+                    digest(&p, activity)?
                 };
             }
+            activity.advance(false);
             if backup {
+                activity.item("创建备份", i, &x.old);
                 let copy = save.join(format!("{i}.bin"));
-                let mut input = File::open(&p).map_err(|e| e.to_string())?;
+                let input = File::open(&p).map_err(|e| e.to_string())?;
                 let mut file = OpenOptions::new()
                     .write(true)
                     .create_new(true)
                     .open(&copy)
                     .map_err(|e| e.to_string())?;
-                io::copy(&mut input, &mut file)
-                    .and_then(|_| file.sync_all())
-                    .map_err(|e| e.to_string())?;
+                activity.transfer(input, &mut file)?;
+
+                file.sync_all().map_err(|e| e.to_string())?;
                 drop(file);
-                if digest(&copy)? != x.hash {
-                    return Err("备份校验失败，已取消".into());
+                activity.advance(false);
+                if verify {
+                    activity.item("校验备份", i, &x.old);
+                    if digest(&copy, activity)? != x.hash {
+                        return Err("备份校验失败，已取消".into());
+                    }
+                    activity.advance(false);
+                    records.push(json!([x.old, x.new, x.hash]));
+                } else {
+                    let src = check(&p, false)?;
+                    let dst = check(&copy, false)?;
+                    if src.len() != dst.len() || stamp(&src)? != x.hash {
+                        return Err("备份期间文件发生变化，已取消".into());
+                    }
+                    records.push(json!([x.old, x.new, x.hash, stamp(&dst)?]));
                 }
-                records.push(json!([x.old, x.new, x.hash]));
             }
         }
         if backup {
             let mut j = File::create_new(save.join("journal.json")).map_err(|e| e.to_string())?;
             j.write_all(
-                json!({"gridbox":1,"records":records})
+                json!({"gridbox":if verify {1}else{2},"records":records})
                     .to_string()
                     .as_bytes(),
             )
@@ -288,6 +454,11 @@ impl Batch {
         let mut history: Vec<(PathBuf, PathBuf)> = vec![];
         for stage in 0..2 {
             for (i, x) in self.steps.iter().enumerate() {
+                if stage == 0 {
+                    activity.item("暂存原名称", i, &x.old);
+                } else {
+                    activity.item("写入新名称", i, &x.new);
+                }
                 let tmp = self.dir.join(format!(".gridbox-{token}-{i}"));
                 let (a, b) = if stage == 0 {
                     (self.dir.join(&x.old), tmp)
@@ -295,6 +466,7 @@ impl Batch {
                     (tmp, self.dir.join(&x.new))
                 };
                 if let Err(e) = move_new(&a, &b) {
+                    activity.stage("操作受阻，正在回退".into());
                     let mut ok = true;
                     for (from, to) in history.iter().rev() {
                         if move_new(to, from).is_err() {
@@ -308,11 +480,16 @@ impl Batch {
                     });
                 }
                 history.push((a, b));
+                activity.advance(stage == 1);
             }
         }
         Ok(())
     }
+    #[cfg(test)]
     pub fn restore(dir: &Path, save: &Path) -> Res<Self> {
+        Self::read_backup(dir, save, &Activity::default())
+    }
+    pub fn read_backup(dir: &Path, save: &Path, activity: &Activity) -> Res<Self> {
         let err = "请选择本目录下由 Gridbox 创建的行序备份";
         if save.parent() != Some(dir)
             || !save
@@ -330,17 +507,29 @@ impl Batch {
         }
         let doc: Value =
             serde_json::from_reader(File::open(path).map_err(|_| err)?).map_err(|_| err)?;
-        if doc["gridbox"] != 1 {
+        let quick = doc["gridbox"] == 2;
+        if !quick && doc["gridbox"] != 1 {
             return Err(err.into());
         }
         let mut steps = vec![];
-        for (i, x) in doc["records"].as_array().ok_or(err)?.iter().enumerate() {
+        let records = doc["records"].as_array().ok_or(err)?;
+        activity.begin(records.len(), 2);
+        for (i, x) in records.iter().enumerate() {
+            activity.item("检查历史备份", i, x[0].as_str().ok_or(err)?);
             let hash = x[2].as_str().ok_or(err)?.to_owned();
             let p = save.join(format!("{i}.bin"));
-            check(&p, false)?;
-            if digest(&p)? != hash {
+            let m = check(&p, false)?;
+            if quick {
+                if !hash.starts_with("meta:") || stamp(&m)? != x[3].as_str().ok_or(err)? {
+                    return Err("备份信息不匹配".into());
+                }
+            } else if hash.len() != 64
+                || !hash.bytes().all(|c| c.is_ascii_hexdigit())
+                || digest(&p, activity)? != hash
+            {
                 return Err("备份文件校验失败".into());
             }
+            activity.advance(false);
             steps.push(Step {
                 old: x[1].as_str().ok_or(err)?.into(),
                 new: x[0].as_str().ok_or(err)?.into(),
@@ -352,7 +541,7 @@ impl Batch {
             steps,
             folder: false,
         };
-        b.validate()?;
+        b.validate(activity)?;
         Ok(b)
     }
 }
@@ -366,6 +555,74 @@ mod tests {
             new: b.into(),
             hash: String::new(),
         }
+    }
+    #[test]
+    fn progress_counts() {
+        let a = Activity::default();
+        a.begin(2, 4);
+        a.item("检查文件", 0, "a");
+        assert_eq!(a.snapshot().0, 0);
+        for _ in 0..6 {
+            a.advance(false);
+        }
+        a.item("写入新名称", 0, "b");
+        assert_eq!(a.snapshot().0, 75);
+        a.advance(true);
+        a.item("写入新名称", 1, "c");
+        let (percent, _, file, detail) = a.snapshot();
+        assert_eq!(percent, 87);
+        assert_eq!(file, "c");
+        assert!(detail.contains("已完成 1 项"));
+        a.advance(true);
+        assert_eq!(a.snapshot().0, 99); // UI reserves 100% for confirmed success.
+    }
+    #[test]
+    fn optional_content_check() {
+        let dir = std::env::temp_dir().join(format!("gridbox-check-{}", id()));
+        fs::create_dir(&dir).unwrap();
+        let a = dir.join("a");
+        let b = dir.join("b");
+        let bytes = 4 * 1024 * 1024;
+        File::create_new(&a).unwrap().set_len(bytes).unwrap();
+        let make = || Batch {
+            dir: dir.clone(),
+            folder: false,
+            steps: vec![step("a", "b")],
+        };
+        let activity = Activity::default();
+        let read = || activity.bytes.load(std::sync::atomic::Ordering::Relaxed);
+        let mut job = make();
+        job.run(false, false, &activity).unwrap();
+        job.reversed().run(false, false, &activity).unwrap();
+        assert_eq!(read(), 0);
+        let mut verified = make();
+        verified.run(false, true, &activity).unwrap();
+        assert_eq!(read(), bytes);
+        verified.reversed().run(false, false, &activity).unwrap();
+        assert_eq!(read(), bytes * 2);
+        let mut backed = make();
+        backed.run(true, false, &activity).unwrap();
+        assert_eq!(read(), bytes * 3);
+        let save = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .find(|e| e.path().is_dir())
+            .unwrap()
+            .path();
+        Batch::read_backup(&dir, &save, &activity)
+            .unwrap()
+            .run(false, false, &activity)
+            .unwrap();
+        assert_eq!(read(), bytes * 3);
+        let mut quick = make();
+        quick.run(false, false, &activity).unwrap();
+        fs::write(&b, "modified").unwrap();
+        assert!(quick.reversed().run(false, false, &activity).is_err());
+        assert!(Batch::restore(&dir, &save).is_err());
+        fs::write(&a, "occupied").unwrap();
+        assert!(make().run(false, false, &activity).is_err());
+        assert_eq!(fs::read(&b).unwrap(), b"modified");
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn line_plan() {

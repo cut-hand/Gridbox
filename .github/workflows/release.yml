@@ -62,7 +62,7 @@ jobs:
           pattern: package-*
           merge-multiple: true
           path: dist
-      - name: Publish stable release
+      - name: Publish stable release and verify assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -73,3 +73,4 @@ jobs:
           test -s "Gridbox-$version-Windows-x64.zip"
           sha256sum *.zip > SHA256SUMS.txt
           gh release create "v$version" --target "$GITHUB_SHA" --title "Gridbox v$version" --latest --notes-file ../RELEASE.md *.zip SHA256SUMS.txt
+          gh release view "v$version" --json url,isDraft,isPrerelease,assets --jq '{url,isDraft,isPrerelease,files:[.assets[].name]}'

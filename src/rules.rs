@@ -11,14 +11,12 @@ pub struct Info {
     pub device: [String; 4],
     pub video: bool,
     pub color: Option<String>,
+    pub reason: &'static str,
 }
 impl Info {
     pub fn read(path: &std::path::Path, media: bool) -> Self {
         use exif::{In, Tag, Value};
-        use std::{
-            fs::File,
-            io::{BufReader, Read, Seek, SeekFrom},
-        };
+        use std::{fs::File, io::BufReader};
         let mut info = Self::default();
         info.created = path
             .metadata()
@@ -28,7 +26,10 @@ impl Info {
         if !media {
             return info;
         }
-        let Ok(f) = File::open(path) else { return info };
+        let Ok(f) = File::open(path) else {
+            info.reason = "无法打开";
+            return info;
+        };
         let ext = path
             .extension()
             .unwrap_or_default()
@@ -36,42 +37,7 @@ impl Info {
             .to_ascii_lowercase();
         if matches!(ext.as_str(), "mov" | "mp4" | "m4v") {
             info.video = true;
-            let mut file = BufReader::new(f);
-            let mut data = vec![];
-            let _ = file.by_ref().take(2_097_152).read_to_end(&mut data);
-            if let Ok(size) = file.seek(SeekFrom::End(0)) {
-                if size > 2_097_152
-                    && file
-                        .seek(SeekFrom::Start((size - 2_097_152).max(2_097_152)))
-                        .is_ok()
-                {
-                    let _ = file.take(2_097_152).read_to_end(&mut data);
-                }
-            }
-            for (j, _) in data.windows(4).enumerate().filter(|(_, w)| *w == b"mvhd") {
-                let Some(buf) = data.get(j + 4..j + 16) else {
-                    continue;
-                };
-                let n = match buf[0] {
-                    0 => u32::from_be_bytes(buf[4..8].try_into().unwrap()) as u64,
-                    1 => u64::from_be_bytes(buf[4..12].try_into().unwrap()),
-                    _ => continue,
-                };
-                if n >= 2082844800 && n < 7000000000 {
-                    info.shot = DateTime::from_timestamp(n as i64 - 2082844800, 0)
-                        .map(|t| t.with_timezone(&chrono::Local).naive_local());
-                    break;
-                }
-            }
-            static COLOR: LazyLock<Regex> = LazyLock::new(|| {
-                Regex::new(
-                    r#"(?i)ColorGammaSxS[\s"':=>]{1,16}(D-Log M|D-Log|HLG|Normal|D-Cinelike)\b"#,
-                )
-                .unwrap()
-            });
-            info.color = COLOR
-                .captures(&String::from_utf8_lossy(&data))
-                .map(|c| c[1].to_owned());
+            crate::video::inspect(BufReader::new(f), &mut info);
         } else if matches!(
             ext.as_str(),
             "jpg" | "jpeg" | "tiff" | "tif" | "heic" | "heif" | "png" | "webp" | "dng"
