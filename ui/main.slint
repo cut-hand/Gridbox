@@ -201,6 +201,19 @@ export component AppWindow inherits Window {
     callback music-resolve(int);
     callback music-stop();
     callback scan-hidden();
+    callback rescan-hidden();
+    callback select-hidden(int);
+    in property <[bool]> clean-checked;
+    in property <int> clean-count;
+    in property <int> clean-requested;
+    in-out property <int> clean-depth: -1;
+    in-out property <bool> include-hidden-dirs: true;
+    function change-depth(depth: int) {
+        if clean-depth != depth && popup == 0 {
+            clean-depth = depth;
+            rescan-hidden();
+        }
+    }
     in property <[string]> clean-paths;
     in property <string> clean-folder;
     in property <string> clean-status;
@@ -483,26 +496,53 @@ export component AppWindow inherits Window {
         Toolbar { width: parent.width; }
         IconButton { x: 12px; y: 11px; glyph: @image-url("back.svg"); tapped => { root.clear-list(); root.page = 0; keys.focus(); } }
         Label { x: 52px; y: 12px; height: 30px; font-size: 17px; font-weight: 600; text: "清理隐藏文件"; }
-        Action { x: parent.width - 128px; y: 12px; width: 110px; caption: "选择文件夹…"; tapped => { root.scan-hidden(); } }
-        Label { x: 20px; y: 60px; height: 24px; width: parent.width - 40px; overflow: elide;
-            text: root.clean-folder == "" ? "请选择要扫描的文件夹" : root.clean-folder; }
-        Label { x: 20px; y: 87px; height: 20px; color: #656d7c; text: "含子目录，跳过隐藏目录和链接。请留意 .env 等配置文件。"; }
-        ListView { x: 18px; y: 122px; width: parent.width - 36px; height: parent.height - 188px;
+        Action { x: parent.width - 224px; y: 11px; width: 88px; caption: "重新扫描"; ready: root.clean-folder != ""; tapped => {root.rescan-hidden();} }
+        Action { x: parent.width - 128px; y: 11px; width: 110px; caption: "选择文件夹…"; tapped => { root.scan-hidden(); } }
+        Rectangle { x: 0px; y: 52px; width: parent.width; height: 84px; background: #f8f8fa;
+            Image { x: 19px; y: 11px; width: 18px; height: 18px; source: @image-url("folder.svg"); colorize: #007aff; }
+            Label { x: 44px; y: 8px; height: 24px; width: parent.width - 64px; overflow: elide;
+                text: root.clean-folder == "" ? "请选择要扫描的文件夹" : root.clean-folder; }
+            Label { x: 20px; y: 41px; height: 30px; text: "扫描深度"; }
+            Action { x: 88px; y: 41px; width: 80px; caption: "仅当前"; primary: root.clean-depth == 0; tapped => {root.change-depth(0);} }
+            Action { x: 174px; y: 41px; width: 30px; caption: "−"; ready: root.clean-depth > 0; tapped => {root.change-depth(root.clean-depth - 1);} }
+            Action { x: 208px; y: 41px; width: 84px; caption: "含 " + max(1, root.clean-depth) + " 层"; primary: root.clean-depth > 0;
+                tapped => {root.change-depth(max(1,root.clean-depth));} }
+            Action { x: 296px; y: 41px; width: 30px; caption: "+"; tapped => {root.change-depth(max(1,root.clean-depth + 1));} }
+            Action { x: 332px; y: 41px; width: 64px; caption: "不限"; primary: root.clean-depth < 0; tapped => {root.change-depth(-1);} }
+            CheckBox { x: 416px; y: 41px; height: 30px; text: "扫描隐藏目录"; checked <=> root.include-hidden-dirs;
+                enabled: root.clean-depth != 0; toggled => {root.rescan-hidden();} }
+            Action { x: parent.width - 106px; y: 41px; width: 88px; ready: root.clean-paths.length > 0;
+                caption: root.clean-count > 0 && root.clean-count == root.clean-paths.length ? "取消全选" : "全选"; tapped => {root.select-hidden(-1);} }
+        }
+        ListView { x: 0px; y: 136px; width: parent.width; height: parent.height - 194px;
             for path[i] in root.clean-paths : Rectangle {
-                width: parent.width; height: max(36px, name.preferred-height + 14px);
-                background: mod(i,2) == 0 ? #f6f8fb : white;
-                name := Label { x: 10px; width: parent.width - 20px; text: path; wrap: char-wrap; }
+                width: parent.width; height: max(38px, name.preferred-height + 16px);
+                background: root.clean-checked[i] ? #eaf3ff : clean-hit.has-hover ? #f0f5fa : mod(i,2) == 0 ? white : #f8f8fa;
+                accessible-role: checkbox;
+                accessible-label: path;
+                accessible-checked: root.clean-checked[i];
+                accessible-action-default => {root.select-hidden(i);}
+                Rectangle { x: 20px; width: 16px; height: 16px; border-radius: 4px;
+                    background: root.clean-checked[i] ? #007aff : white;
+                    border-color: root.clean-checked[i] ? #007aff : #b5b7be; border-width: 1px;
+                    if root.clean-checked[i] : Image { width: 14px; height: 14px; source: @image-url("check.svg"); colorize: white; }
+                }
+                name := Label { x: 48px; width: parent.width - 72px; text: path; wrap: char-wrap; }
+                clean-hit := TouchArea { mouse-cursor: pointer; clicked => {root.select-hidden(i);} }
             }
         }
         if root.clean-paths.length == 0 : Placeholder {
-            x: 0px; y: 122px; width: parent.width; height: parent.height - 188px;
+            x: 0px; y: 136px; width: parent.width; height: parent.height - 194px;
             glyph: @image-url("clean.svg");
-            heading: root.clean-folder == "" ? "尚未选择文件夹" : "没有待清理的文件";
-            hint: root.clean-folder == "" ? "选择文件夹后，在这里核对隐藏文件" : "可以选择其他文件夹继续扫描";
+            heading: root.clean-folder == "" ? "尚未选择文件夹" : "当前范围内没有待清理文件";
+            hint: root.clean-folder == "" ? "选择文件夹后，勾选要移走的隐藏文件" : "可调整扫描深度或选择其他文件夹";
         }
-        Label { x: 20px; y: parent.height - 48px; height: 30px; width: parent.width - 180px; text: root.clean-status; }
-        Action { x: parent.width - 148px; y: parent.height - 48px; width: 130px;
-            ready: root.clean-paths.length > 0; primary: true; caption: "清理全部…"; tapped => { root.perform(0); } }
+        Rectangle { x: 0px; y: parent.height - 58px; width: parent.width; height: 1px; background: #e0e0e4; }
+        Label { x: 20px; y: parent.height - 52px; height: 22px; width: parent.width - 180px; text: root.clean-folder == "" ? "选中后移至系统回收站或废纸篓" : "已选 " + root.clean-count + " / " + root.clean-paths.length + " 个文件"; }
+        Label { x: 20px; y: parent.height - 31px; height: 22px; width: parent.width - 180px; font-size: 12px; color: #656d7c; overflow: elide;
+            text: root.clean-status == "" ? "不跟随链接，请留意 .env 等配置文件" : root.clean-status; }
+        Action { x: parent.width - 148px; y: parent.height - 44px; width: 130px;
+            ready: root.clean-count > 0; primary: true; caption: "清理所选"; tapped => { root.perform(0); } }
     }
     if page == 5 : Rectangle {
         width: root.width; height: root.height;
@@ -635,7 +675,7 @@ export component AppWindow inherits Window {
                 source: 1px >= 1.5phx ? @image-url("../assets/Gridbox-108.png") : @image-url("../assets/Gridbox-54.png");
             }
             Label { x: 100px; y: 27px; text: "方格工具箱  Gridbox"; font-size: 18px; font-weight: 700; }
-            Label { x: 100px; y: 54px; text: "v1.0.2  ·  正式版"; color: #666e7d; }
+            Label { x: 100px; y: 54px; text: "v1.0.3  ·  正式版"; color: #666e7d; }
             AboutSlint { x: 36px; y: 83px; width: 288px; height: 121px; }
             Action { x: 132px; y: 216px; width: 96px; primary: true; caption: "关闭"; tapped => { root.popup = 0;keys.focus(); } }
         }

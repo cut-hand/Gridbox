@@ -1,5 +1,5 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
-use slint::{ComponentHandle, VecModel};
+use slint::{ComponentHandle, Model, VecModel};
 use std::{cell::RefCell, rc::Rc};
 mod rules;
 #[cfg(target_os = "macos")]
@@ -382,6 +382,11 @@ fn confirm(ui: &AppWindow, d: &mut State, batch: Batch, kind: i32) {
     ui.set_popup(7);
 }
 fn run_cleanup(ui: &AppWindow, state: Rc<RefCell<State>>, folder: Option<PathBuf>) {
+    if ui.get_page() != 4 || state.borrow().clean_rx.is_some() {
+        return;
+    }
+    let depth = usize::try_from(ui.get_clean_depth()).ok();
+    let include = ui.get_include_hidden_dirs();
     let mut scan = std::mem::take(&mut state.borrow_mut().cleanup);
     ui.set_job_title(
         if folder.is_some() {
@@ -399,7 +404,7 @@ fn run_cleanup(ui: &AppWindow, state: Rc<RefCell<State>>, folder: Option<PathBuf
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let result = match folder {
-            Some(path) => cleanup::scan(&path).map(|s| (s, None)),
+            Some(path) => cleanup::scan(&path, depth, include).map(|s| (s, None)),
             None => {
                 let moved = cleanup::clean(&mut scan);
                 Ok((scan, Some(moved)))
@@ -419,6 +424,8 @@ fn poll_cleanup(ui: &AppWindow, d: &mut State) {
     };
     d.clean_rx = None;
     ui.set_popup(0);
+    ui.set_clean_count(0);
+    ui.set_clean_checked(Default::default());
     ui.set_clean_paths(Default::default());
     ui.set_clean_folder("".into());
     ui.set_clean_status("".into());
@@ -433,13 +440,21 @@ fn poll_cleanup(ui: &AppWindow, d: &mut State) {
                     slint::SharedString::from(name.to_string_lossy().as_ref())
                 })
                 .collect::<Vec<_>>();
-            let mut status = match moved {
-                None => format!("找到 {} 个隐藏文件", paths.len()),
-                Some(n) => format!("已移走 {n} 个，未处理 {} 个", paths.len()),
-            };
-            if scan.unreadable > 0 {
-                status.push_str(&format!("，另有 {} 项无法读取", scan.unreadable));
+            let mut details = Vec::new();
+            if let Some(n) = moved {
+                details.push(format!(
+                    "已移走 {n} 个，{} 个未能移走",
+                    ui.get_clean_requested() as usize - n
+                ));
             }
+            if scan.unreadable > 0 {
+                details.push(format!("{} 项无法读取", scan.unreadable));
+            }
+            if scan.skipped_links > 0 {
+                details.push(format!("已跳过 {} 个链接", scan.skipped_links));
+            }
+            let status = details.join(" · ");
+            ui.set_clean_checked(Rc::new(VecModel::from(vec![false; paths.len()])).into());
             ui.set_clean_paths(Rc::new(VecModel::from(paths)).into());
             ui.set_clean_status(status.into());
             d.cleanup = scan;
@@ -670,7 +685,6 @@ fn main() -> Result<(), slint::PlatformError> {
     let cancel = clear_pending.clone();
     let get = access.clone();
     ui.on_edit_name(move |old, new, reset| {
-        use slint::Model;
         let (ui, state) = get();
         let mut d = state.borrow_mut();
         let Some(i) = d.items.iter().position(|x| x == old.as_str()) else {
@@ -708,6 +722,8 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         if page == 4 {
             *state.borrow_mut() = State::default();
+            ui.set_clean_count(0);
+            ui.set_clean_checked(Default::default());
             ui.set_clean_paths(Default::default());
             ui.set_clean_folder("".into());
             ui.set_clean_status("".into());
@@ -756,6 +772,39 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
     let get = access.clone();
+    ui.on_rescan_hidden(move || {
+        let (ui, d) = get();
+        if ui.get_popup() != 0 {
+            return;
+        }
+        let dir = d.borrow().cleanup.root.clone();
+        if !dir.as_os_str().is_empty() {
+            run_cleanup(&ui, d, Some(dir));
+        }
+    });
+    let get = access.clone();
+    ui.on_select_hidden(move |index| {
+        let (ui, d) = get();
+        if ui.get_page() != 4 || ui.get_popup() != 0 {
+            return;
+        }
+        let mut state = d.borrow_mut();
+        let files = &mut state.cleanup.files;
+        if index == -1 {
+            let select = ui.get_clean_count() as usize != files.len();
+            for file in files.iter_mut() {
+                file.selected = select;
+            }
+            ui.set_clean_checked(Rc::new(VecModel::from(vec![select; files.len()])).into());
+            ui.set_clean_count(if select { files.len() as i32 } else { 0 });
+        } else if let Some(file) = files.get_mut(index as usize) {
+            file.selected = !file.selected;
+            ui.get_clean_checked()
+                .set_row_data(index as usize, file.selected);
+            ui.set_clean_count(ui.get_clean_count() + if file.selected { 1 } else { -1 });
+        }
+    });
+    let get = access.clone();
     ui.on_scan_hidden(move || {
         let (ui, d) = get();
         if let Some(dir) = rfd::FileDialog::new().pick_folder() {
@@ -765,13 +814,21 @@ fn main() -> Result<(), slint::PlatformError> {
     let get = access.clone();
     ui.on_perform(move |kind| {
         let (ui, d) = get();
-        if matches!(ui.get_page(), 4 | 5) {
-            if kind == 3 && ui.get_popup() == 7 {
+        if ui.get_page()==4 {
+            if kind == 3 && ui.get_popup() == 7 && d.borrow().cleanup.selected_count()>0 {
                 run_cleanup(&ui, d, None);
-            } else if kind == 0 && !d.borrow().cleanup.files.is_empty() {
+            } else if kind == 0 && ui.get_popup()==0 && d.borrow().cleanup.selected_count()>0 {
                 let data = d.borrow();
+                let scan=&data.cleanup;
+                let count=scan.selected_count();
+                ui.set_clean_requested(count as i32);
                 ui.set_offer_verify(false);
-                ui.set_notice(format!("将以下目录及其子目录中预览的 {} 个隐藏文件移到系统回收站或废纸篓。\n\n{}\n\n文件可能包含配置或凭据。请先核对列表，清理后无法在应用内撤销。", data.cleanup.files.len(), data.cleanup.root.display()).into());
+                let mut prompt=format!("将选中的 {count} 个文件移至回收站或废纸篓。请核对配置文件，清理后无法在应用内撤销。\n\n{}\n",scan.root.display());
+                for file in scan.files.iter().filter(|f|f.selected) {
+                    prompt.push('\n');
+                    prompt.push_str(&file.path.strip_prefix(&scan.root).unwrap_or(&file.path).to_string_lossy());
+                }
+                ui.set_notice(prompt.into());
                 ui.set_popup(7);
             } else {
                 ui.set_popup(0);

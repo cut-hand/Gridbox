@@ -1,6 +1,6 @@
 [package]
 name = "gridbox"
-version = "1.0.2"
+version = "1.0.3"
 edition = "2021"
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
