@@ -2,10 +2,15 @@
 use slint::{ComponentHandle, VecModel};
 use std::{cell::RefCell, rc::Rc};
 mod rules;
+#[cfg(target_os = "macos")]
+mod system_font;
 use rules::*;
 slint::include_modules!();
 
 mod batch;
+mod cleanup;
+mod music;
+mod music_ui;
 mod video;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
@@ -26,7 +31,9 @@ use slint::winit_030::{winit::event::WindowEvent, WinitWindowAccessor, WinitWind
 use std::{collections::HashSet, fs, path::PathBuf};
 #[derive(Default)]
 struct State {
-    pending: Option<(i32, Batch, bool)>,
+    cleanup: cleanup::Scan,
+    clean_rx: Option<mpsc::Receiver<std::io::Result<(cleanup::Scan, Option<usize>)>>>,
+    pending: Option<(i32, Batch)>,
     job: Option<Job>,
     loading: Option<Loading>,
     dir: PathBuf,
@@ -51,6 +58,9 @@ fn invalid(n: &str) -> bool {
 }
 
 fn preview(ui: &AppWindow, d: &mut State) {
+    if matches!(ui.get_page(), 4 | 5) {
+        return;
+    }
     if let Some(job) = &d.loading {
         let n = job.progress.total.load(Ordering::Relaxed);
         let i = job.progress.done.load(Ordering::Relaxed);
@@ -315,7 +325,6 @@ fn load(
     })
 }
 enum Outcome {
-    Ready(Batch),
     Done(Batch, HashSet<String>),
 }
 struct Job {
@@ -334,7 +343,7 @@ fn launch(
     ui.set_percent(0);
     ui.set_active_file("".into());
     ui.set_detail_text("".into());
-    ui.set_job_title(["正在重命名", "正在撤销", "正在恢复"][kind as usize].into());
+    ui.set_job_title(["正在重命名", "正在撤销"][kind as usize].into());
     ui.set_popup(8);
     ui.set_notice("正在准备…".into());
     d.job = Some(Job {
@@ -351,18 +360,13 @@ fn fail(ui: &AppWindow, e: String) {
     ui.set_popup(9);
 }
 fn confirm(ui: &AppWindow, d: &mut State, batch: Batch, kind: i32) {
-    let backup = kind == 0 && ui.get_page() == 3;
     let path = batch.dir.display();
     let prompt = format!(
         "{}\n\n将{} {} 项。{}\n{}",
         path,
-        ["重命名", "撤销", "恢复"][kind as usize],
+        ["重命名", "撤销"][kind as usize],
         batch.steps.len(),
-        if backup {
-            "会在同一目录创建完整备份，请确保磁盘空间充足。"
-        } else {
-            "不会覆盖已有项目。"
-        },
+        "不会覆盖已有项目。",
         batch
             .steps
             .iter()
@@ -373,10 +377,77 @@ fn confirm(ui: &AppWindow, d: &mut State, batch: Batch, kind: i32) {
     );
 
     ui.set_offer_verify(kind == 0 && !batch.folder);
-    d.pending = Some((kind, batch, backup));
+    d.pending = Some((kind, batch));
     ui.set_notice(prompt.into());
     ui.set_popup(7);
 }
+fn run_cleanup(ui: &AppWindow, state: Rc<RefCell<State>>, folder: Option<PathBuf>) {
+    let mut scan = std::mem::take(&mut state.borrow_mut().cleanup);
+    ui.set_job_title(
+        if folder.is_some() {
+            "扫描隐藏文件"
+        } else {
+            "正在清理"
+        }
+        .into(),
+    );
+    ui.set_percent(0);
+    ui.set_notice("正在处理…".into());
+    ui.set_active_file("".into());
+    ui.set_detail_text("".into());
+    ui.set_popup(8);
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let result = match folder {
+            Some(path) => cleanup::scan(&path).map(|s| (s, None)),
+            None => {
+                let moved = cleanup::clean(&mut scan);
+                Ok((scan, Some(moved)))
+            }
+        };
+        let _ = tx.send(result);
+    });
+    state.borrow_mut().clean_rx = Some(rx);
+}
+
+fn poll_cleanup(ui: &AppWindow, d: &mut State) {
+    let Some(rx) = &d.clean_rx else { return };
+    let result = match rx.try_recv() {
+        Ok(r) => r,
+        Err(mpsc::TryRecvError::Disconnected) => Err(std::io::Error::other("任务中断")),
+        Err(mpsc::TryRecvError::Empty) => return,
+    };
+    d.clean_rx = None;
+    ui.set_popup(0);
+    ui.set_clean_paths(Default::default());
+    ui.set_clean_folder("".into());
+    ui.set_clean_status("".into());
+    match result {
+        Ok((scan, moved)) => {
+            ui.set_clean_folder(scan.root.to_string_lossy().as_ref().into());
+            let paths = scan
+                .files
+                .iter()
+                .map(|file| {
+                    let name = file.path.strip_prefix(&scan.root).unwrap_or(&file.path);
+                    slint::SharedString::from(name.to_string_lossy().as_ref())
+                })
+                .collect::<Vec<_>>();
+            let mut status = match moved {
+                None => format!("找到 {} 个隐藏文件", paths.len()),
+                Some(n) => format!("已移走 {n} 个，未处理 {} 个", paths.len()),
+            };
+            if scan.unreadable > 0 {
+                status.push_str(&format!("，另有 {} 项无法读取", scan.unreadable));
+            }
+            ui.set_clean_paths(Rc::new(VecModel::from(paths)).into());
+            ui.set_clean_status(status.into());
+            d.cleanup = scan;
+        }
+        Err(e) => fail(&ui, e.to_string()),
+    }
+}
+
 fn request(ui: &AppWindow, d: &mut State, kind: i32) {
     if d.job.is_some() || d.loading.is_some() {
         return;
@@ -397,41 +468,13 @@ fn request(ui: &AppWindow, d: &mut State, kind: i32) {
                 confirm(ui, d, batch, 1)
             }
         }
-        2 => {
-            let Some(dir) = rfd::FileDialog::new()
-                .set_title("选择行序重命名时的原文件夹")
-                .pick_folder()
-            else {
-                return;
-            };
-            launch(ui, d, 2, move |activity| {
-                activity.stage("正在读取行序备份".into());
-                let mut saves: Vec<_> = fs::read_dir(&dir)
-                    .map_err(|e| e.to_string())?
-                    .flatten()
-                    .filter(|e| e.file_name().to_string_lossy().starts_with(BACK))
-                    .map(|e| e.path())
-                    .filter(|p| p.join("journal.json").is_file())
-                    .collect();
-                saves.sort();
-                let mut result = Err("此目录没有可用的 Gridbox 行序备份".to_string());
-                for path in saves.iter().rev() {
-                    result = Batch::read_backup(&dir, path, activity);
-                    if result.is_ok() {
-                        break;
-                    }
-                }
-
-                result.map(Outcome::Ready)
-            });
-        }
         3 if ui.get_popup() == 7 => {
-            let Some((kind, mut batch, backup)) = d.pending.take() else {
+            let Some((kind, mut batch)) = d.pending.take() else {
                 return;
             };
             let verify = kind == 0 && !batch.folder && ui.get_verify_content();
             launch(ui, d, kind, move |activity| {
-                batch.run(backup, verify, activity)?;
+                batch.run(verify, activity)?;
                 activity.stage("正在刷新目录".into());
                 let occupied = occupants(&batch.dir).unwrap_or_default();
                 Ok(Outcome::Done(batch, occupied))
@@ -463,9 +506,8 @@ fn poll_job(ui: &AppWindow, d: &mut State) {
     d.job = None;
     match result {
         Err(e) => fail(ui, e),
-        Ok(Outcome::Ready(batch)) => confirm(ui, d, batch, kind),
         Ok(Outcome::Done(batch, occupied)) => {
-            ui.set_job_title(["重命名完成", "撤销完成", "恢复完成"][kind as usize].into());
+            ui.set_job_title(["重命名完成", "撤销完成"][kind as usize].into());
             ui.set_percent(100);
             ui.set_notice(
                 format!("已完成 {} / {} 项", batch.steps.len(), batch.steps.len()).into(),
@@ -490,15 +532,9 @@ fn poll_job(ui: &AppWindow, d: &mut State) {
             d.edits.clear();
             let map: std::collections::HashMap<_, _> =
                 batch.steps.iter().map(|s| (&s.old, &s.new)).collect();
-            if kind == 2 {
-                d.dir = batch.dir.clone();
-                d.items = batch.steps.iter().map(|s| s.new.clone()).collect();
-                d.meta = vec![Info::default(); d.items.len()];
-            } else {
-                for n in &mut d.items {
-                    if let Some(changed) = map.get(n) {
-                        *n = (*changed).clone()
-                    }
+            for n in &mut d.items {
+                if let Some(changed) = map.get(n) {
+                    *n = (*changed).clone()
                 }
             }
             d.previous = if kind == 1 {
@@ -516,7 +552,7 @@ fn poll_job(ui: &AppWindow, d: &mut State) {
             ui.set_summary(
                 format!(
                     "已{} {} 项",
-                    ["重命名", "撤销", "恢复"][kind as usize],
+                    ["重命名", "撤销"][kind as usize],
                     batch.steps.len()
                 )
                 .into(),
@@ -536,7 +572,7 @@ fn mode(ui: &AppWindow, m: i32) {
         5 => ("{original}_{camera}", "1,3"),
         6 => ("", "小写"),
         11 => ("_", ""),
-        _ => ("yyyy-MM-dd HH.mm.ss", ""),
+        _ => ("YYYY-MM-DD HH.MI.SS", ""),
     };
     ui.set_mode(m);
     ui.set_variant(if m == 7 {
@@ -551,11 +587,16 @@ fn mode(ui: &AppWindow, m: i32) {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    #[cfg(target_os = "macos")]
+    let family = system_font::select();
     let ui = AppWindow::new()?;
+    let _music = music_ui::attach(&ui);
     #[cfg(windows)]
     ui.set_ui_font("Microsoft YaHei".into());
     #[cfg(target_os = "macos")]
-    ui.set_ui_font("PingFang SC".into());
+    if let Some(name) = family {
+        ui.set_ui_font(name.into());
+    }
     let state = Rc::new(RefCell::new(State::default()));
     let guard = ui.as_weak();
     ui.window().on_close_requested(move || {
@@ -577,6 +618,9 @@ fn main() -> Result<(), slint::PlatformError> {
             let Ok(mut d) = state.try_borrow_mut() else {
                 return;
             };
+            if d.clean_rx.is_some() {
+                return poll_cleanup(&ui, &mut d);
+            }
             if d.job.is_some() {
                 poll_job(&ui, &mut d);
                 return;
@@ -657,6 +701,18 @@ fn main() -> Result<(), slint::PlatformError> {
         cancel();
         let (ui, state) = get();
         ui.set_page(page);
+        if page == 5 {
+            *state.borrow_mut() = State::default();
+            ui.invoke_music_open();
+            return;
+        }
+        if page == 4 {
+            *state.borrow_mut() = State::default();
+            ui.set_clean_paths(Default::default());
+            ui.set_clean_folder("".into());
+            ui.set_clean_status("".into());
+            return;
+        }
         ui.set_number_conflicts(true);
         ui.set_name_case(0);
         ui.set_ext_case(0);
@@ -700,8 +756,28 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
     let get = access.clone();
+    ui.on_scan_hidden(move || {
+        let (ui, d) = get();
+        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+            run_cleanup(&ui, d, Some(dir));
+        }
+    });
+    let get = access.clone();
     ui.on_perform(move |kind| {
         let (ui, d) = get();
+        if matches!(ui.get_page(), 4 | 5) {
+            if kind == 3 && ui.get_popup() == 7 {
+                run_cleanup(&ui, d, None);
+            } else if kind == 0 && !d.borrow().cleanup.files.is_empty() {
+                let data = d.borrow();
+                ui.set_offer_verify(false);
+                ui.set_notice(format!("将以下目录及其子目录中预览的 {} 个隐藏文件移到系统回收站或废纸篓。\n\n{}\n\n文件可能包含配置或凭据。请先核对列表，清理后无法在应用内撤销。", data.cleanup.files.len(), data.cleanup.root.display()).into());
+                ui.set_popup(7);
+            } else {
+                ui.set_popup(0);
+            }
+            return;
+        }
         request(&ui, &mut d.borrow_mut(), kind);
     });
     let get = access.clone();
@@ -730,7 +806,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 move || {
                     let (ui, d) = get();
                     let paths = std::mem::take(&mut *q.borrow_mut());
-                    if ui.get_page() == 0 || ui.get_popup() != 0 || paths.is_empty() {
+                    if matches!(ui.get_page(), 0 | 4 | 5) || ui.get_popup() != 0 || paths.is_empty()
+                    {
                         return;
                     }
                     start_load(&ui, &mut d.borrow_mut(), paths, None);
@@ -826,7 +903,7 @@ mod tests {
             "20240512153045.JPG",
         ] {
             assert_eq!(
-                f(9, 0, "yyyy-MM-dd HH.mm.ss", "", n),
+                f(9, 0, "YYYY-MM-DD HH.MI.SS", "", n),
                 "2024-05-12 15.30.45".to_owned() + parts(n, false).1
             );
         }

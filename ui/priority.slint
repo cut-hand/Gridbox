@@ -1,0 +1,73 @@
+// The order index matches Rule::run: first source * 2, then the order of the other two.
+export component PriorityEditor inherits Rectangle {
+    in property <[int]> order;
+    callback reordered(int);
+    width: 500px;
+    height: 140px;
+    private property <int> dragged: -1;
+    private property <length> offset;
+    private property <int> target: clamp(dragged + round(offset / 176px), 0, 2);
+
+    pure function slot(i: int) -> int {
+        if (root.dragged < 0) { return i; }
+        if (i == root.dragged) { return root.target; }
+        if (i > root.dragged && i <= root.target) { return i - 1; }
+        if (i < root.dragged && i >= root.target) { return i + 1; }
+        return i;
+    }
+    pure function source-at(i: int) -> int {
+        return root.order[root.slot(0) == i ? 0 : root.slot(1) == i ? 1 : 2];
+    }
+    for n in 2 : Image {
+        x: 153px + n * 176px; y: 61px; width: 18px; height: 18px;
+        source: @image-url("arrow.svg"); colorize: #aaaab1;
+    }
+    for tile in 4 : Rectangle {
+        property <int> i: tile == 3 ? max(0, root.dragged) : tile;
+        visible: tile == 3 ? root.dragged >= 0 : tile != root.dragged;
+        property <bool> floating: tile == 3;
+        property <int> kind: root.order[i];
+        property <bool> first: root.slot(i) == 0;
+        property <color> ink: first || floating ? #007aff : #53535c;
+        width: 148px; height: 140px;
+        x: floating ? clamp(i * 176px + root.offset, -10px, 362px) : root.slot(i) * 176px;
+        y: floating ? -5px : 0px;
+        border-radius: 15px;
+        background: floating ? white : first ? #edf5ff : #f6f6f8;
+        border-width: 1px;
+        border-color: floating ? #007aff : first ? #b5d7ff : #e3e3e8;
+        drop-shadow-color: floating ? #12284c30 : transparent;
+        drop-shadow-blur: 12px;
+        drop-shadow-offset-y: 4px;
+        Text { x: 13px; y: 10px; text: root.slot(i) + 1; color: parent.ink; font-size: 13px; font-weight: 600; }
+        Image { width: 32px; height: 32px; y: 31px; colorize: parent.ink;
+            source: parent.kind == 0 ? @image-url("camera.svg") : parent.kind == 1 ? @image-url("file.svg") : @image-url("clock.svg"); }
+        Text { y: 73px; width: parent.width; horizontal-alignment: center;
+            text: parent.kind == 0 ? "拍摄时间" : parent.kind == 1 ? "文件名" : "创建时间";
+            font-weight: 600; font-size: 15px; color: #1d1d1f; }
+        for dot in 6 : Rectangle {
+            x: 62px + mod(dot, 3) * 10px; y: 111px + floor(dot / 3) * 7px;
+            width: 4px; height: 4px; border-radius: 2px; background: #afaeb6;
+        }
+    }
+    // Keep hit areas fixed so pointer deltas stay relative to the original slot.
+    for i in 3 : TouchArea {
+        x: i * 176px; width: 148px; height: parent.height; z: 3;
+        mouse-cursor: self.pressed ? grabbing : grab;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.cancel) { root.dragged = -1; }
+            if (e.button != PointerEventButton.left) { return; }
+            if (e.kind == PointerEventKind.down) {
+                root.offset = 0px;
+                root.dragged = i;
+            } else if (e.kind == PointerEventKind.up && root.dragged == i) {
+                root.offset = self.mouse-x - self.pressed-x;
+                if (root.target != i) {
+                    root.reordered(root.source-at(0) * 2 + (root.source-at(1) > root.source-at(2) ? 1 : 0));
+                }
+                root.dragged = -1;
+            }
+        }
+        moved => { if (root.dragged == i) { root.offset = self.mouse-x - self.pressed-x; } }
+    }
+}

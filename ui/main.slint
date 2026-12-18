@@ -1,8 +1,51 @@
-import { LineEdit, AboutSlint, TextEdit, ListView, CheckBox } from "std-widgets.slint";
+import { PriorityEditor } from "priority.slint";
+import { ProgressIndicator, ScrollView, LineEdit, AboutSlint, TextEdit, ListView, CheckBox } from "std-widgets.slint";
+export struct Track { title: string, artist: string, album: string }
 export struct Entry { old: string, proposed: string, status: string, invalid: bool }
 
+component FieldFrame inherits Rectangle {
+    in property <bool> focused;
+    border-radius: 8px;
+    background: focused ? #3891ff : #00000025;
+    drop-shadow-color: focused ? #007aff33 : transparent;
+    drop-shadow-blur: 3px;
+    Rectangle {
+        x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
+        clip: true; border-radius: 7px;
+        @children
+    }
+    Rectangle {
+        width: parent.width; height: parent.height; border-radius: 8px;
+        border-width: 1px; border-color: root.focused ? #3891ff : #cfcfd5;
+    }
+}
+component Field inherits FieldFrame {
+    in-out property <string> text <=> input.text;
+    in property <bool> read-only <=> input.read-only;
+    in property <bool> enabled <=> input.enabled;
+    in property <string> placeholder-text <=> input.placeholder-text;
+    callback edited <=> input.edited;
+    callback accepted <=> input.accepted;
+    forward-focus: input;
+    focused: input.has-focus;
+    input := LineEdit {
+        x: -2px; y: -2px; width: parent.width + 4px; height: parent.height + 4px;
+    }
+}
+component MultiField inherits FieldFrame {
+    in-out property <string> text <=> input.text;
+    in property <bool> read-only <=> input.read-only;
+    in property <bool> enabled <=> input.enabled;
+    in property <string> placeholder-text <=> input.placeholder-text;
+    callback edited <=> input.edited;
+    forward-focus: input;
+    focused: input.has-focus;
+    input := TextEdit {
+        x: -2px; y: -2px; width: parent.width + 4px; height: parent.height + 4px;
+    }
+}
 component Label inherits Text {
-    color: #22252d;
+    color: #1d1d1f;
     vertical-alignment: center;
     font-size: 13px;
 }
@@ -14,13 +57,34 @@ component Action inherits Rectangle {
     height: 30px;
     border-radius: 7px;
     border-width: 1px;
-    border-color: primary ? #1665d4 : #d7d9df;
-    background: primary ? (hit.pressed ? #1455be : hit.has-hover ? #1467dd : #2378ef) : hit.has-hover ? #edeff3 : white;
-    animate background { duration: 110ms; }
-    opacity: ready ? 1 : 0.46;
-    Label { text: root.caption; color: root.primary ? white : #343a46;
-        font-weight: 600; horizontal-alignment: center; }
+    border-color: !ready ? transparent : primary ? #006be5 : #0000001a;
+    background: !ready ? #ececef : primary ? (hit.pressed ? #005dc6 : hit.has-hover ? #1486ff : #007aff)
+        : hit.pressed ? #dedee2 : hit.has-hover ? #f8f8fa : white;
+    drop-shadow-color: ready ? #00000012 : transparent;
+    drop-shadow-blur: 2px;
+    drop-shadow-offset-y: 1px;
+    animate background { duration: 90ms; }
+    accessible-role: button;
+    accessible-label: caption;
+    accessible-enabled: ready;
+    accessible-action-default => { if root.ready { root.tapped(); } }
+    Label { text: root.caption; color: !root.ready ? #8e8e93 : root.primary ? white : #1d1d1f;
+        font-weight: root.primary ? 600 : 400; horizontal-alignment: center; }
     hit := TouchArea { enabled: root.ready; mouse-cursor: pointer; clicked => { root.tapped(); } }
+}
+component MusicChoice inherits Rectangle {
+    in property <string> value;
+    in property <bool> enabled;
+    callback open();
+    height: 30px; border-radius: 7px; border-width: 1px;
+    background: hit.has-hover && enabled ? #f4f8ff : white;
+    border-color: #00000022;
+    Label { x: 10px; text: root.value; color: root.enabled ? #1d1d1f : #86868b; }
+    Image { x: parent.width - 23px; width: 16px; height: 16px; source: @image-url("down.svg"); colorize: #555560; }
+    accessible-role: button;
+    accessible-label: value;
+    accessible-action-default => { if root.enabled { root.open(); } }
+    hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.open(); } }
 }
 component IconButton inherits Rectangle {
     in property <image> glyph;
@@ -31,12 +95,6 @@ component IconButton inherits Rectangle {
     Image { x: 5px; y: 5px; width: 20px; height: 20px; source: root.glyph; colorize: #545c6c; }
     hit := TouchArea { mouse-cursor: pointer; clicked => { root.tapped(); } }
 }
-component KeyCap inherits Rectangle {
-    in property <string> caption;
-    height: 22px; width: 25px; background: #fdfdfd;
-    border-radius: 5px; border-width: 1px; border-color: #dcdee4;
-    Label { font-size: 12px; text: root.caption; horizontal-alignment: center; color: #656b76; }
-}
 component ToolIcon inherits Rectangle {
     in property <bool> folder;
     background: folder ? #fff1d8 : #e0edff;
@@ -46,11 +104,28 @@ component ToolIcon inherits Rectangle {
         colorize: root.folder ? #d88810 : #1370ea; }
 }
 
+component Toolbar inherits Rectangle {
+    x: 0px; y: 0px; height: 52px;
+    background: #f8f8fa;
+    Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: #dedee2; }
+}
+
+component Placeholder inherits Rectangle {
+    in property <image> glyph;
+    in property <string> heading;
+    in property <string> hint;
+    Image { width: 34px; height: 34px; y: parent.height / 2 - 45px; source: root.glyph; colorize: #aaaab1; }
+    Label { y: parent.height / 2 - 4px; width: parent.width; height: 24px; horizontal-alignment: center;
+        font-size: 15px; font-weight: 600; text: root.heading; }
+    Label { y: parent.height / 2 + 22px; width: parent.width; height: 20px; horizontal-alignment: center;
+        font-size: 12px; color: #717178; text: root.hint; }
+}
+
 export component AppWindow inherits Window {
     title: "方格工具箱";
     icon: @image-url("../assets/Gridbox-128.png");
     min-width: 680px; min-height: 390px;
-    preferred-width: 800px; preferred-height: 470px;
+    preferred-width: 800px; preferred-height: 390px;
     private property <length> extra: max(0px,root.width - 680px);
     private property <length> grow: max(0px,root.height - 390px);
     private property <length> row-size: 39px + min(16px,root.grow / 4);
@@ -83,12 +158,52 @@ export component AppWindow inherits Window {
     in-out property <int> priority;
     in-out property <string> separator: "_";
     in-out property <int> digits: 2;
-    private property <[string]> choices: ["自动识别原始时间","EXIF方式获取时间","文件名时间识别","创建时间命名","DJI色彩模式后缀","自定义模板","正则表达式","查找替换","添加文字","删除文字"];
+    private property <[string]> choices: ["自动识别时间","拍摄时间","文件名时间","创建时间","DJI 色彩模式","自定义模板","正则表达式","查找替换","添加文字","删除文字"];
     private property <[int]> codes: [7,8,9,10,11,5,4,0,1,3];
-    private property <[string]> orders: ["拍摄 → 文件名 → 创建","拍摄 → 创建 → 文件名","文件名 → 拍摄 → 创建","文件名 → 创建 → 拍摄","创建 → 拍摄 → 文件名","创建 → 文件名 → 拍摄"];
-    private property <int> selected: 0;
+    private property <[[int]]> orders: [[0,1,2], [0,2,1], [1,0,2], [1,2,0], [2,0,1], [2,1,0]];
+    private property <[string]> sources: ["拍摄", "文件名", "创建"];
+    private property <[int]> order: root.orders[root.priority];
+    in-out property <bool> grid-view: false;
     private property <color> accent: page == 2 ? #a45b05 : #165fce;
     callback choose(int);
+    in-out property <string> music-query;
+    in-out property <int> music-kind;
+    in-out property <int> music-level;
+    in-out property <bool> music-lyrics;
+    in-out property <bool> music-cover;
+    in property <bool> music-signed;
+    in property <string> account-id;
+    in property <image> avatar;
+    private property <int> menu-kind;
+    private property <[string]> search-options: ["搜索","单曲 ID","歌单 ID","专辑 ID"];
+    private property <[string]> quality-options: ["标准","极高","无损","Hi-Res","沉浸环绕声","高清环绕声","超清母带","臻音全景声","杜比全景声"];
+    private property <[string]> options: menu-kind == 1 ? search-options : quality-options;
+    private property <int> highlighted;
+    function choose-option(i: int) {
+        if menu-kind == 1 { music-kind = i; } else { music-level = i; }
+        menu-kind = 0;
+    }
+    in property <bool> music-busy;
+    in property <string> music-status;
+    in property <[Track]> music-tracks;
+    in property <image> music-qr;
+    in property <bool> music-qr-open;
+    in property <string> music-link;
+    callback music-open();
+    callback music-find();
+    callback music-login();
+    in property <string> music-directory;
+    in property <bool> downloading;
+    in property <float> download-progress: -1;
+    in property <string> download-size;
+    callback choose-directory();
+    callback music-save(int);
+    callback music-resolve(int);
+    callback music-stop();
+    callback scan-hidden();
+    in property <[string]> clean-paths;
+    in property <string> clean-folder;
+    in property <string> clean-status;
     callback switch-mode(int);
     callback refresh();
     in-out property <string> names;
@@ -110,62 +225,119 @@ export component AppWindow inherits Window {
     forward-focus: keys;
     keys := FocusScope {
         key-pressed(e) => {
+            if root.page == 5 && root.menu-kind != 0 {
+                if e.text == Key.Escape { root.menu-kind = 0; }
+                if e.text == Key.UpArrow { root.highlighted = max(0,root.highlighted - 1); }
+                if e.text == Key.DownArrow { root.highlighted = min(root.options.length - 1,root.highlighted + 1); }
+                if e.text == Key.Return { root.choose-option(root.highlighted); }
+                return accept;
+            }
             if root.popup != 0 {
                 if e.text == Key.Escape && root.popup != 8 { if root.popup == 7 {root.perform(-1);} else {root.popup = 0;} }
                 return accept;
             }
-            if root.page == 0 {
-                if e.text == Key.UpArrow || e.text == Key.DownArrow { root.selected = mod(root.selected + (e.text == Key.UpArrow ? 2 : 1),3); return accept; }
-                if e.text == Key.Return { root.choose(root.selected + 1); return accept; }
-                if e.text == "1" || e.text == "2" || e.text == "3" { root.selected = e.text == "1" ? 0 : e.text == "2" ? 1 : 2; root.choose(root.selected + 1); return accept; }
-            } else if e.text == Key.Escape { root.clear-list(); root.page = 0; return accept; }
+            if root.page == 5 && e.text == Key.Escape {
+                if !root.music-qr-open && root.music-link == "" && !root.music-busy { root.page = 0; }
+                root.music-stop();
+                return accept;
+            }
+            if root.page != 0 && e.text == Key.Escape {
+                root.clear-list();
+                root.page = 0;
+                return accept;
+            }
             return reject;
         }
     }
     if page == 0 : Rectangle {
-        width: min(880px,parent.width); height: 390px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-        Image { x: 23px; y: 21px; width: 40px; height: 40px; source: @image-url("../assets/Gridbox-128.png"); }
-        Label { x: 72px; y: 24px; height: 34px; text: "方格工具箱"; font-weight: 700; font-size: 19px; }
-        Label { x: 178px; y: 26px; height: 32px; text: "Gridbox"; color: #808691; font-size: 14px; }
-        Action { x: parent.width - 140px; y: 26px; width: 75px; caption: "关于"; tapped => { root.popup = 6; } }
-        IconButton { x: parent.width - 52px; y: 26px; glyph: @image-url("help.svg"); tapped => { root.popup = 1; } }
-        Label { x: 27px; y: 89px; text: "文件管理"; color: #747b88; font-size: 12px; font-weight: 600; }
-        for item[i] in ["重命名文件", "重命名文件夹", "行序 · LineRename"] : Rectangle {
-            x: 16px; y: 110px + i * 74px; width: parent.width - 32px; height: 70px; border-radius: 12px;
-            background: hit.pressed ? #dae7fc : root.selected == i ? #eef4ff : hit.has-hover ? #f5f6f9 : #ffffff;
-            animate background { duration: 115ms; }
-            if i != 2 : ToolIcon { x: 14px; y: 12px; width: 46px; height: 46px; folder: i == 1; }
-            if i == 2 : Rectangle { x: 14px; y: 12px; width: 46px; height: 46px; border-radius: 12px; background: #ebe6ff;
-                for j in 3 : Rectangle { x: 12px; y: 14px + j*8px; width: j == 2 ? 15px : 23px; height: 3px; border-radius: 2px; background: #7352ce; }
-            }
-            Label { x: 76px; y: 9px; height: 24px; text: item; font-size: 16px; font-weight: 600; }
-            Label { x: 76px; y: 37px; text: i == 0 ? "批量修改文件名，保留扩展名" : i == 1 ? "批量修改文件夹名，保留内部结构" : "粘贴多行名称，按顺序逐个匹配文件"; color: #687080; }
-            KeyCap { x: parent.width - 83px; y: 24px; caption: i + 1; }
-            Image { x: parent.width - 42px; y: 25px; width: 20px; height: 20px; source: @image-url("arrow.svg"); colorize: root.selected == i ? #1669df : #939aa6; }
-            hit := TouchArea { mouse-cursor: pointer; clicked => { root.selected = i; root.choose(i + 1); } }
+        width: min(960px, parent.width - 40px); height: parent.height - 32px;
+        x: (parent.width - self.width) / 2; y: 16px;
+        private property <length> tools-height: self.height - 52px;
+        Image {
+            x: 0px; y: 0px; width: 36px; height: 36px;
+            source: 1px >= 1.5phx ? @image-url("../assets/Gridbox-72.png") : @image-url("../assets/Gridbox-36.png");
         }
-        Rectangle { y: 338px; x: 0px; width: parent.width; height: 52px; background: #f7f8fa;
-            Rectangle { y: 0px; width: parent.width; height: 1px; background: #e7e9ed; }
-            Label { x: 26px; y: 0px; height: 52px; text: "本地处理   ·   v1.0.1"; color: #6c7380; font-size: 12px; }
-            KeyCap { x: parent.width - 224px; y: 15px; caption: "↑"; }
-            KeyCap { x: parent.width - 196px; y: 15px; caption: "↓"; }
-            Label { x: parent.width - 164px; height: 52px; text: "选择"; color: #606877; }
-            KeyCap { x: parent.width - 114px; y: 15px; width: 48px; caption: "Enter"; }
-            Label { x: parent.width - 58px; height: 52px; text: "打开"; color: #606877; }
+        TouchArea {
+            x: 0px; y: 0px; width: 36px; height: 36px;
+            accessible-role: button; accessible-label: "关于方格工具箱";
+            mouse-cursor: pointer; clicked => { root.popup = 6; }
+        }
+        Label { x: 46px; y: 0px; height: 36px; text: "方格工具箱"; font-weight: 700; font-size: 20px; }
+        Rectangle {
+            x: parent.width - self.width; width: 132px; height: 34px; y: 1px;
+            background: #e9e9ed; border-radius: 9px;
+            for mode[i] in ["列表", "网格"] : segment := Rectangle {
+                x: 3px + i * 63px; y: 3px; width: 63px; height: 28px; border-radius: 7px;
+                property <bool> active: root.grid-view == (i == 1);
+                property <color> ink: active ? #1d1d1f : #65656b;
+                drop-shadow-color: active ? #00000018 : transparent; drop-shadow-blur: 3px; drop-shadow-offset-y: 1px;
+                background: active ? white : toggle.has-hover ? #e5e9ef : transparent;
+                if i == 0 : Rectangle {
+                    x: 10px; y: 8px; width: 14px; height: 12px;
+                    for j in 3 : Rectangle { y: j * 5px; width: 14px; height: 2px; background: segment.ink; }
+                }
+                if i == 1 : Rectangle {
+                    x: 10px; y: 8px; width: 12px; height: 12px;
+                    for j in 4 : Rectangle { x: mod(j, 2) * 7px; y: j >= 2 ? 7px : 0px;
+                        width: 5px; height: 5px; border-radius: 1px; background: segment.ink; }
+                }
+                Label { x: 29px; height: 28px; text: mode; color: parent.ink; }
+                toggle := TouchArea { mouse-cursor: pointer; clicked => { root.grid-view = i == 1; keys.focus(); } }
+            }
+        }
+        for item[i] in ["重命名文件", "重命名文件夹", "行序", "清理隐藏文件", "网易云音乐"] : Rectangle {
+            property <int> columns: i < 3 ? 3 : 2;
+            width: root.grid-view ? (parent.width + 12px) / columns - 12px : parent.width;
+            height: root.grid-view ? (parent.tools-height - 12px) / 2 : (parent.tools-height - 16px) / 5;
+            x: root.grid-view ? (i < 3 ? i : i - 3) * (self.width + 12px) : 0px;
+            y: 52px + (root.grid-view ? floor(i / 3) * (self.height + 12px) : i * (self.height + 4px));
+            border-radius: 13px; border-width: 1px;
+            border-color: root.grid-view ? (hit.has-hover ? #9dcaff : #e5e5ea) : transparent;
+            drop-shadow-color: root.grid-view ? #0000000d : transparent;
+            drop-shadow-blur: 6px; drop-shadow-offset-y: 2px;
+            background: hit.pressed ? #e0ecff : hit.has-hover ? #edf5ff : white;
+            animate background { duration: 115ms; }
+            Rectangle {
+                width: root.grid-view ? 48px : 40px; height: self.width;
+                x: root.grid-view ? (parent.width - self.width) / 2 : 16px;
+                y: (parent.height - self.height) / 2 - (root.grid-view ? 29px : 0px);
+                if i < 2 : ToolIcon { width: parent.width; height: parent.height; folder: i == 1; }
+                if i == 4 : Rectangle { width: parent.width; height: parent.height; border-radius: self.width * 0.26; background: #ffe8ed;
+                    Image { width: parent.width * 0.62; height: self.width; source: @image-url("music.svg"); }
+                }
+                if i == 3 : Rectangle { width: parent.width; height: parent.height; border-radius: self.width * 0.26; background: #daf5ed;
+                    Image { width: parent.width * 0.6; height: self.width; source: @image-url("clean.svg"); }
+                }
+                if i == 2 : Rectangle { width: parent.width; height: parent.height; border-radius: self.width * 0.26; background: #ebe6ff;
+                    for j in 3 : Rectangle { x: parent.width * 0.25; y: parent.height * (0.3 + j * 0.17);
+                        width: parent.width * (j == 2 ? 0.32 : 0.5); height: 3px; border-radius: 2px; background: #7352ce; }
+                }
+            }
+            Label { x: root.grid-view ? 0px : 66px; width: parent.width - self.x;
+                y: parent.height / 2 + (root.grid-view ? 6px : -23px); height: 25px; text: item; font-size: 16px; font-weight: 600;
+                horizontal-alignment: root.grid-view ? center : left; }
+            Label { x: root.grid-view ? 0px : 66px; width: parent.width - self.x;
+                y: parent.height / 2 + (root.grid-view ? 33px : 3px); height: 20px; color: #6e6e73;
+                text: i == 0 ? "按规则批量改名" : i == 1 ? "保留目录内的文件" : i == 2 ? "按行匹配新名称" : i == 3 ? "预览并移走隐藏文件" : "搜索、解析与下载";
+                horizontal-alignment: root.grid-view ? center : left; }
+            if !root.grid-view : Image { x: parent.width - 38px; y: (parent.height - self.height) / 2; width: 20px; height: 20px;
+                source: @image-url("arrow.svg"); colorize: hit.has-hover ? #1669df : #939aa6; }
+            hit := TouchArea { mouse-cursor: pointer; clicked => { root.choose(i + 1); } }
         }
     }
     if page == 1 || page == 2 : Rectangle {
         width: parent.width; height: parent.height;
+        Toolbar { width: parent.width; }
         IconButton { x: 10px; y: 11px; glyph: @image-url("back.svg"); tapped => { root.clear-list(); root.page = 0; keys.focus(); } }
         ToolIcon { x: 48px; y: 12px; width: 28px; height: 28px; folder: root.page == 2; }
         Label { x: 86px; y: 0px; height: 52px; font-weight: 600; font-size: 16px; text: root.page == 1 ? "重命名文件" : "重命名文件夹"; }
-        Action { x: 487px + root.extra; y: 11px; width: 69px; caption: "选目录"; tapped => { root.pick(true); } }
+        Action { x: 487px + root.extra; y: 11px; width: 69px; caption: "选目录…"; tapped => { root.pick(true); } }
         Action { x: 563px + root.extra; y: 11px; width: 78px; caption: root.page == 2 ? "选文件夹" : "选文件"; tapped => { root.pick(false); } }
         IconButton { x: 643px + root.extra; y: 11px; glyph: @image-url("help.svg"); tapped => { root.popup = 1; keys.focus(); } }
-        if root.page == 2 : Rectangle { x: 0px; y: 52px; width: root.width; height: 95px; background: #f6f7f9;
-            Rectangle { y: 0px; height: 1px; width: parent.width; background: #e6e8ee; }
+        if root.page == 2 : Rectangle { x: 0px; y: 52px; width: root.width; height: 95px; background: #f9f9fb;
+            Rectangle { y: 0px; height: 1px; width: parent.width; background: #e0e0e4; }
             if root.page == 2 : Rectangle {
-            Rectangle { x: 18px; y: 11px; width: 391px; height: 30px; background: #e7e9ee; border-radius: 8px;
+            Rectangle { x: 18px; y: 11px; width: 391px; height: 30px; background: #e6e6eb; border-radius: 8px;
                 Rectangle { x: 2px + root.mode * 97px; y: 2px; width: 96px; height: 26px; background: white; border-radius: 6px;
                     animate x { duration: 135ms; easing: ease-out; } }
                 for tab[i] in ["查找替换","添加前后缀","按序编号","删除字符"] : Rectangle {
@@ -177,44 +349,44 @@ export component AppWindow inherits Window {
             Label { x: 421px; width: 239px + root.extra; y: 11px; height: 30px; horizontal-alignment: right; color: #697281;
                 text: root.mode == 3 ? "按字符计数，填 0 表示保留该端" : root.mode == 2 ? "序号从 001 开始" : root.page == 1 ? "保留文件扩展名" : "仅修改文件夹名称"; font-size: 12px; }
             Label { x: 20px; y: 51px; height: 32px; text: root.mode == 3 ? "开头删除" : root.mode == 0 ? "查找" : root.mode == 1 ? "前缀" : "名称前缀"; }
-            LineEdit { x: root.mode >= 2 ? 86px : 60px; y: 51px; width: root.mode == 2 ? 574px + root.extra : (root.mode == 3 ? 222px : 260px) + root.extra / 2; height: 32px;
+            Field { x: root.mode >= 2 ? 86px : 60px; y: 51px; width: root.mode == 2 ? 574px + root.extra : (root.mode == 3 ? 222px : 260px) + root.extra / 2; height: 32px;
                 text <=> root.first; edited(v) => { root.first = v; root.refresh(); } }
             if root.mode != 2 : Label { x: 346px + root.extra / 2; y: 51px; height: 32px; text: root.mode == 3 ? "末尾删除" : root.mode == 0 ? "替换为" : "后缀"; }
-            if root.mode != 2 : LineEdit { x: (root.mode == 3 ? 412px : 400px) + root.extra / 2; y: 51px; width: (root.mode == 3 ? 236px : 260px) + root.extra / 2; height: 32px;
+            if root.mode != 2 : Field { x: (root.mode == 3 ? 412px : 400px) + root.extra / 2; y: 51px; width: (root.mode == 3 ? 236px : 260px) + root.extra / 2; height: 32px;
                 text <=> root.second; edited(v) => { root.second = v; root.refresh(); } }
             if root.mode == 3 : Label { x: 312px + root.extra / 2; y: 51px; height: 32px; text: "位"; }
             if root.mode == 3 : Label { x: 652px + root.extra; y: 51px; height: 32px; text: "位"; }
-        
+
             }
         }
         if root.page == 1 : Rectangle {
-            x: 0px; y: 52px; width: 176px; height: 338px + root.grow; background: #f4f6fa;
+            x: 0px; y: 52px; width: 176px; height: 338px + root.grow; background: #f2f2f5;
             Rectangle { x: 175px; width: 1px; height: 338px + root.grow; background: #e5e8ef; }
             Label { x: 17px; y: 0px; height: 31px; text: "命名方式"; color: #687489; font-size: 12px; }
             for name[i] in root.choices : Rectangle {
-                x: 7px; y: 31px + i * 30px; width: 161px; height: 29px; border-radius: 6px;
+                x: 7px; y: 31px + i * (self.height + 2px); width: 161px; height: min(34px, 28px + root.grow / 10); border-radius: 6px;
                 property <bool> chosen: root.codes[i] == root.mode;
-                background: chosen ? #dce9ff : tap.has-hover ? #e9edf4 : transparent;
-                Label { x: 10px; y: 0px; height: 29px; width: 148px; text: name; color: parent.chosen ? #135dbc : #303a4d; font-weight: parent.chosen ? 600 : 400; }
-                if chosen : Rectangle { x: 0px; y: 7px; height: 15px; width: 3px; border-radius: 1px; background: #2378ef; }
+                background: chosen ? #007aff : tap.has-hover ? #e6e6ea : transparent;
+                Label { x: 10px; y: 0px; height: parent.height; width: 148px; text: name; color: parent.chosen ? white : #303034; font-weight: parent.chosen ? 600 : 400; }
+
                 tap := TouchArea { mouse-cursor: pointer; clicked => { if root.mode != root.codes[i] {root.switch-mode(root.codes[i]);} keys.focus(); } }
             }
         }
-        Action { x: 291px + root.extra; y: 11px; width: 88px; caption: "清空列表"; tapped => { root.clear-list(); } }
-        if root.page == 1 : Action { x: 388px + root.extra; y: 11px; width: 90px; caption: "通用设置"; tapped => { root.popup = 4; keys.focus(); } }
+        Action { x: (root.page == 1 ? 291px : 390px) + root.extra; y: 11px; width: 88px; caption: "清空列表"; tapped => { root.clear-list(); } }
+        if root.page == 1 : Action { x: 388px + root.extra; y: 11px; width: 90px; caption: "通用设置…"; tapped => { root.popup = 4; keys.focus(); } }
         if root.page == 1 : Rectangle {
-            x: 176px; y: 52px; width: 504px + root.extra; height: 95px; background: #fafbfe;
-            Rectangle { y: 0px; height: 1px; width: parent.width; background: #e6e8ee; }
+            x: 176px; y: 52px; width: 504px + root.extra; height: 95px; background: #f9f9fb;
+            Rectangle { y: 0px; height: 1px; width: parent.width; background: #e0e0e4; }
             for text-item[i] in root.choices : Label {
                 x: 14px; y: 8px; height: 32px; text: root.mode == root.codes[i] ? text-item : ""; font-size: 14px; font-weight: 600;
             }
-            if root.mode == 7 : Action { x: 160px; y: 9px; width: 330px + root.extra; caption: "优先级   " + root.orders[root.priority] + "   ⇄";
+            if root.mode == 7 : Action { x: 160px; y: 9px; width: 330px + root.extra; caption: "优先级     " + root.sources[root.order[0]] + "  →  " + root.sources[root.order[1]] + "  →  " + root.sources[root.order[2]] + "    ›";
                 tapped => {root.popup = 5; keys.focus();} }
             if root.mode >= 8 || root.mode == 5 : Label { x: 158px; y: 8px; height: 32px; width: 332px + root.extra; horizontal-alignment: right; color: #606e84; font-size: 12px;
                 text: root.mode == 8 ? "仅拍摄或媒体时间，缺失时保留原名" : root.mode == 9 ? "识别日期和 Unix 秒、毫秒时间戳" : root.mode == 10 ? "仅使用文件创建时间" : root.mode == 11 ? "已有相同后缀时保留原名" : "序号使用 {index}，点问号查看占位符"; }
             if root.mode >= 7 : Rectangle {
                 Label { x: 14px; y: 49px; height: 32px; text: root.mode == 11 ? "连接符" : "时间格式"; }
-                LineEdit { x: 84px; y: 49px; width: 406px + root.extra; height: 32px; text <=> root.first; edited(v) => {root.first = v;root.refresh();} }
+                Field { x: 84px; y: 49px; width: 406px + root.extra; height: 32px; text <=> root.first; edited(v) => {root.first = v;root.refresh();} }
             }
             if root.mode == 0 || root.mode == 4 : Action {
                 x: 341px + root.extra; y: 9px; width: 149px; caption: root.variant == 0 ? "区分大小写   ⇄" : "忽略大小写   ⇄";
@@ -226,22 +398,22 @@ export component AppWindow inherits Window {
                     tapped => { root.variant = i; root.first = i == 0 ? "IMG_" : i == 3 ? "1-4" : "1"; root.refresh(); }
                 }
                 Label { x: 14px; y: 49px; height: 32px; text: root.variant == 0 ? "指定文字" : root.variant == 3 ? "起止位置" : "字符数"; }
-                LineEdit { x: 84px; y: 49px; width: 406px + root.extra; height: 32px; text <=> root.first; edited(v) => {root.first = v;root.refresh();} }
+                Field { x: 84px; y: 49px; width: 406px + root.extra; height: 32px; text <=> root.first; edited(v) => {root.first = v;root.refresh();} }
             }
             if root.mode == 0 || root.mode == 1 || root.mode == 4 || root.mode == 5 : Rectangle {
                 Label { x: 14px; y: 49px; height: 32px; text: root.mode == 5 ? "模板" : root.mode == 1 ? "前缀" : root.mode == 0 ? "查找" : "正则"; }
-                LineEdit { x: 54px; y: 49px; width: (root.mode == 5 ? 248px : 185px) + root.extra / 2; height: 32px; text <=> root.first; edited(v) => {root.first = v;root.refresh();} }
+                Field { x: 54px; y: 49px; width: (root.mode == 5 ? 248px : 185px) + root.extra / 2; height: 32px; text <=> root.first; edited(v) => {root.first = v;root.refresh();} }
                 Label { x: (root.mode == 5 ? 310px : 251px) + root.extra / 2; y: 49px; height: 32px; text: root.mode == 5 ? "起始值,位数" : root.mode == 1 ? "后缀" : "替换为"; }
-                LineEdit { x: (root.mode == 5 ? 391px : 300px) + root.extra / 2; y: 49px; width: 490px + root.extra - self.x; height: 32px; text <=> root.second; edited(v) => {root.second = v;root.refresh();} }
+                Field { x: (root.mode == 5 ? 391px : 300px) + root.extra / 2; y: 49px; width: 490px + root.extra - self.x; height: 32px; text <=> root.second; edited(v) => {root.second = v;root.refresh();} }
             }
         }
-        Rectangle { x: root.page == 1 ? 176px : 0px; y: 147px; width: root.width - self.x; height: 30px; background: #eff1f5;
+        Rectangle { x: root.page == 1 ? 176px : 0px; y: 147px; width: root.width - self.x; height: 30px; background: #f2f2f5;
             for col[i] in ["原名称","新名称预览  ·  点击行查看详情","状态"] : Label { x: (i == 0 ? 0px : i == 1 ? root.extra / 2 : root.extra) + (root.page == 1 ? (i == 0 ? 14px : i == 1 ? 213px : 437px) : (i == 0 ? 49px : i == 1 ? 326px : 607px)); height: 30px; font-size: 12px; color: #606979; text: root.page == 1 && root.mode == 11 && i == 2 ? "色彩模式" : col; }
         }
         ListView { x: root.page == 1 ? 176px : 0px; y: 177px; width: root.width - self.x; height: root.height - 234px;
         for entry[i] in root.rows : Rectangle {
             width: parent.width; height: root.row-size;
-            background: inspect.has-hover ? #edf4ff : mod(i,2) == 0 ? white : #f8f9fb;
+            background: inspect.has-hover ? #edf4ff : mod(i,2) == 0 ? white : #f7f7f9;
             if root.page == 2 : Image { x: 20px; y: (root.row-size - self.height) / 2; width: 18px; height: 18px; source: root.page == 1 ? @image-url("file.svg") : @image-url("folder.svg"); colorize: root.accent; }
             Label { x: root.page == 1 ? 14px : 49px; height: root.row-size; width: (root.page == 1 ? 167px : 225px) + root.extra / 2; text: entry.old; overflow: elide; }
             Image { x: (root.page == 1 ? 185px : 287px) + root.extra / 2; y: (root.row-size - self.height) / 2; width: 15px; height: 15px; source: @image-url("arrow.svg"); colorize: #9299a7; }
@@ -252,8 +424,13 @@ export component AppWindow inherits Window {
             }
         }
         }
-        if root.rows.length == 0 : Label { x: root.page == 1 ? 176px : 0px; width: root.width - self.x; y: 177px; height: root.height - 234px; horizontal-alignment: center; color: #727d93; text: root.page == 1 ? "拖入文件或一个目录，或点击右上角选择文件" : "拖入文件夹，或选择父目录载入一级子文件夹"; }
-        Rectangle { x: root.page == 1 ? 176px : 0px; y: 333px + root.grow; width: parent.width - self.x; height: 1px; background: #e6e8ee; }
+        if root.rows.length == 0 : Placeholder {
+            x: root.page == 1 ? 176px : 0px; y: 177px; width: root.width - self.x; height: root.height - 234px;
+            glyph: root.page == 1 ? @image-url("file.svg") : @image-url("folder.svg");
+            heading: root.page == 1 ? "拖入文件或文件夹" : "拖入要重命名的文件夹";
+            hint: root.page == 1 ? "也可以从工具栏选择文件，查看新名称预览" : "选择父目录可一次载入所有一级子文件夹";
+        }
+        Rectangle { x: root.page == 1 ? 176px : 0px; y: 333px + root.grow; width: parent.width - self.x; height: 1px; background: #e0e0e4; }
         Label { x: root.page == 1 ? 190px : 20px; y: 336px + root.grow; height: 31px; width: 265px + root.extra; wrap: word-wrap; text: root.summary; color: #646b78; }
         Label { x: root.page == 1 ? 190px : 20px; y: root.height - 23px; height: 18px; width: 267px + root.extra; font-size: 11px; text: root.location; overflow: elide; color: #788394; }
         Action { x: 464px + root.extra; y: 346px + root.grow; width: 88px; height: 32px; caption: "撤销上次"; ready: root.can-undo; tapped => { root.perform(1); } }
@@ -262,57 +439,209 @@ export component AppWindow inherits Window {
     if page == 3 : Rectangle {
         width: root.width; height: root.height;
         private property <length> side: min(320px, 188px + root.extra * 0.25);
+        Toolbar { width: parent.width; }
         IconButton { x: 10px; y: 11px; glyph: @image-url("back.svg"); tapped => {root.clear-list(); root.page = 0;keys.focus();} }
-        Label { x: 47px; y: 0px; height: 52px; text: "行序 · LineRename"; font-size: 16px; font-weight: 700; }
-        Action { x: root.width - 400px; y: 11px; width: 88px; caption: "清空列表"; tapped => { root.clear-list(); } }
-        Action { x: root.width - 304px; y: 11px; width: 100px; caption: "从备份恢复"; tapped => { root.perform(2); } }
-        Action { x: root.width - 194px; y: 11px; width: 74px; caption: "选目录"; tapped => {root.pick(true);} }
-        Action { x: root.width - 112px; y: 11px; width: 74px; caption: "选文件"; tapped => {root.pick(false);} }
+        Label { x: 47px; y: 0px; height: 52px; text: "行序"; font-size: 16px; font-weight: 700; }
+        Action { x: root.width - 290px; y: 11px; width: 88px; caption: "清空列表"; tapped => { root.clear-list(); } }
+        Action { x: root.width - 194px; y: 11px; width: 74px; caption: "选目录…"; tapped => {root.pick(true);} }
+        Action { x: root.width - 112px; y: 11px; width: 74px; caption: "选文件…"; tapped => {root.pick(false);} }
         IconButton { x: root.width - 36px; y: 11px; glyph: @image-url("help.svg"); tapped => {root.popup = 1;keys.focus();} }
-        Rectangle { x: 0px; y: 52px; width: parent.side; height: root.height - 109px; background: #f4f5fa;
+        Rectangle { x: 0px; y: 52px; width: parent.side; height: root.height - 109px; background: #f2f2f5;
             Label { x: 14px; y: 0px; height: 48px; text: "新名称"; font-weight: 600; }
             Action { x: parent.width - 67px; y: 9px; width: 54px; caption: "清空"; tapped => {root.names="";root.refresh();} }
-            TextEdit { x: 12px; y: 49px; width: parent.width - 24px; height: parent.height - 61px; placeholder-text: "每行一个名称\n自动忽略空行"; text <=> root.names; edited(v) => {root.names=v;root.refresh();} }
+            MultiField { x: 12px; y: 49px; width: parent.width - 24px; height: parent.height - 61px; placeholder-text: "每行一个名称\n自动忽略空行"; text <=> root.names; edited(v) => {root.names=v;root.refresh();} }
         }
         Rectangle { x: parent.side; y: 52px; width: root.width - self.x; height: root.height - 109px;
             CheckBox { x: 13px; y: 9px; height: 30px; text: "保留原扩展名"; checked <=> root.keep; toggled => { root.refresh(); } }
             Action { x: parent.width - 105px; y: 9px; width: 89px; caption: "自然排序"; tapped => {root.reorder(-1,0);} }
-            Rectangle { y: 49px; width: parent.width; height: 30px; background: #eff1f5;
+            Rectangle { y: 49px; width: parent.width; height: 30px; background: #f2f2f5;
                 for heading[i] in ["原名称","新名称","状态","调序"] : Label { x: i == 0 ? 12px : i == 1 ? (parent.width - 143px)/2 : i == 2 ? parent.width - 162px : parent.width - 77px; text: heading; height: 30px; color: #636e81; font-size: 12px; }
             }
             ListView { x: 0px; y: 79px; height: parent.height - self.y; width: parent.width;
                 for row[i] in root.rows : Rectangle {
-                    width: parent.width; height: 42px; background: mod(i,2) == 0 ? white : #f8f9fb;
+                    width: parent.width; height: 42px; background: mod(i,2) == 0 ? white : #f7f7f9;
                     Label { x: 12px; width: (parent.width - 190px)/2; height: 42px; overflow: elide; text: row.old; }
-                    Label { x: (parent.width - 143px)/2; width: (parent.width - 202px)/2; height: 42px; overflow: elide; text: row.proposed; color: #355ac7; }
+                    Label { x: (parent.width - 143px)/2; width: (parent.width - 202px)/2; height: 42px; overflow: elide; text: row.proposed; color: #0066cc; }
                     Label { x: parent.width - 162px; height: 42px; text: row.status; color: row.invalid ? #b3452f : #098163; font-size: 12px; }
                     TouchArea { x: 0px; width: parent.width - 94px; height: 42px; clicked => {root.old-name=row.old;root.new-name=row.proposed;root.edit-error="";root.popup=3;keys.focus();} }
                     Action { x: parent.width - 87px; y: 6px; width: 32px; caption: "↑"; ready: i > 0; tapped => {root.reorder(i,-1);} }
                     Action { x: parent.width - 49px; y: 6px; width: 32px; caption: "↓"; ready: i + 1 < root.rows.length; tapped => {root.reorder(i,1);} }
                 }
             }
-            if root.rows.length == 0 : Label { y: 79px; height: parent.height - self.y; width: parent.width; horizontal-alignment: center; text: "拖入同目录文件或一个文件夹"; color: #758096; }
+            if root.rows.length == 0 : Placeholder {
+                y: 79px; width: parent.width; height: parent.height - self.y;
+                glyph: @image-url("folder.svg"); heading: "拖入同一目录的文件"; hint: "也可以选择一个文件夹，在左侧粘贴新名称";
+            }
         }
         Label { x: 16px; y: root.height - 53px; height: 28px; text: root.summary; color: #414b60; }
         Label { x: 16px; y: root.height - 25px; height: 19px; width: root.width - 260px; text: root.location; font-size: 11px; overflow: elide; color: #657389; }
         Action { x: root.width - 221px; y: root.height - 44px; width: 85px; caption: "撤销上次"; ready: root.can-undo; tapped => {root.perform(1);} }
-        Action { x: root.width - 128px; y: root.height - 44px; width: 112px; primary: true; caption: "备份并重命名"; ready: root.can-run; tapped => {root.perform(0);} }
+        Action { x: root.width - 128px; y: root.height - 44px; width: 112px; primary: true; caption: "确认重命名"; ready: root.can-run; tapped => {root.perform(0);} }
+    }
+    if page == 4 : Rectangle {
+        width: parent.width; height: parent.height;
+        Toolbar { width: parent.width; }
+        IconButton { x: 12px; y: 11px; glyph: @image-url("back.svg"); tapped => { root.clear-list(); root.page = 0; keys.focus(); } }
+        Label { x: 52px; y: 12px; height: 30px; font-size: 17px; font-weight: 600; text: "清理隐藏文件"; }
+        Action { x: parent.width - 128px; y: 12px; width: 110px; caption: "选择文件夹…"; tapped => { root.scan-hidden(); } }
+        Label { x: 20px; y: 60px; height: 24px; width: parent.width - 40px; overflow: elide;
+            text: root.clean-folder == "" ? "请选择要扫描的文件夹" : root.clean-folder; }
+        Label { x: 20px; y: 87px; height: 20px; color: #656d7c; text: "含子目录，跳过隐藏目录和链接。请留意 .env 等配置文件。"; }
+        ListView { x: 18px; y: 122px; width: parent.width - 36px; height: parent.height - 188px;
+            for path[i] in root.clean-paths : Rectangle {
+                width: parent.width; height: max(36px, name.preferred-height + 14px);
+                background: mod(i,2) == 0 ? #f6f8fb : white;
+                name := Label { x: 10px; width: parent.width - 20px; text: path; wrap: char-wrap; }
+            }
+        }
+        if root.clean-paths.length == 0 : Placeholder {
+            x: 0px; y: 122px; width: parent.width; height: parent.height - 188px;
+            glyph: @image-url("clean.svg");
+            heading: root.clean-folder == "" ? "尚未选择文件夹" : "没有待清理的文件";
+            hint: root.clean-folder == "" ? "选择文件夹后，在这里核对隐藏文件" : "可以选择其他文件夹继续扫描";
+        }
+        Label { x: 20px; y: parent.height - 48px; height: 30px; width: parent.width - 180px; text: root.clean-status; }
+        Action { x: parent.width - 148px; y: parent.height - 48px; width: 130px;
+            ready: root.clean-paths.length > 0; primary: true; caption: "清理全部…"; tapped => { root.perform(0); } }
+    }
+    if page == 5 : Rectangle {
+        width: root.width; height: root.height;
+        Toolbar { width: parent.width; }
+        IconButton { x: 10px; y: 11px; glyph: @image-url("back.svg"); tapped => { root.music-stop(); root.page = 0; keys.focus(); } }
+        Image { x: 49px; y: 14px; width: 24px; height: 24px; source: @image-url("music.svg"); }
+        Label { x: 80px; y: 0px; height: 52px; text: "网易云音乐"; font-size: 16px; font-weight: 600; }
+        Action { x: parent.width - 114px; y: 11px; width: 96px; ready: !root.music-busy;
+            caption: root.music-signed ? "退出登录" : "扫码登录"; tapped => { root.music-login(); } }
+        if root.music-busy && !root.music-qr-open : Action { x: parent.width - 200px; y: 11px; width: 74px; caption: "取消"; tapped => {root.music-stop();} }
+        if root.music-signed : Rectangle {
+            x: parent.width - (root.music-busy ? 384px : 298px); y: 11px; width: 174px; height: 30px;
+            Rectangle { x: 0px; width: 30px; height: 30px; clip: true; border-radius: 15px; background: #ffe8ec;
+                if root.avatar.width == 0 : Image { width: 18px; height: 18px; source: @image-url("music.svg"); }
+                if root.avatar.width > 0 : Image { width: 30px; height: 30px; source: root.avatar; image-fit: cover; }
+            }
+            Label { x: 38px; width: 136px; text: root.account-id; overflow: elide; }
+        }
+        MusicChoice { x: 18px; y: 66px; width: 116px; value: root.search-options[root.music-kind]; enabled: !root.music-busy;
+            open => { keys.focus(); root.highlighted = root.music-kind; root.menu-kind = 1; } }
+        Field { x: 144px; y: 66px; height: 30px; width: parent.width - 250px;
+            text <=> root.music-query; enabled: !root.music-busy;
+            placeholder-text: root.music-kind == 0 ? "输入歌名、歌手或粘贴网易云音乐链接" : "输入数字 ID 或粘贴完整链接";
+            accepted => { if !root.music-busy {root.music-find();} } }
+        Action { x: parent.width - 96px; y: 66px; width: 78px; primary: true;
+            caption: root.music-kind == 0 ? "搜索" : "获取"; ready: !root.music-busy && root.music-query != "";
+            tapped => { root.music-find(); } }
+        Rectangle { x: 0px; y: 110px; height: 30px; width: parent.width; background: #f2f2f5;
+            Label { x: 20px; text: "歌曲 / 歌手"; color: #65656b; }
+            Label { x: parent.width * 0.40; text: "专辑"; color: #65656b; }
+            Label { x: parent.width - 131px; text: "操作"; color: #65656b; }
+        }
+        ListView { x: 0px; y: 140px; width: parent.width; height: parent.height - 234px;
+            for track[i] in root.music-tracks : Rectangle {
+                height: 52px; width: parent.width; background: mod(i,2) == 0 ? white : #f8f8fa;
+                Label { x: 20px; y: 5px; height: 22px; width: parent.width * 0.40 - 32px; text: track.title; overflow: elide; font-weight: 600; }
+                Label { x: 20px; y: 27px; height: 19px; width: parent.width * 0.40 - 32px; text: track.artist; color: #75757b; font-size: 12px; overflow: elide; }
+                Label { x: root.width * 0.4; width: parent.width - self.x - 178px; text: track.album; color: #606066; overflow: elide; }
+                Action { x: parent.width - 163px; y: 11px; width: 66px; caption: "解析"; ready: !root.music-busy; tapped => {root.music-resolve(i);} }
+                Action { x: parent.width - 89px; y: 11px; width: 70px; caption: "下载"; ready: !root.music-busy; tapped => {root.music-save(i);} }
+            }
+        }
+        if root.music-tracks.length == 0 : Placeholder {
+            x: 0px; y: 140px; width: parent.width; height: parent.height - 234px;
+            glyph: @image-url("music.svg"); heading: root.music-busy ? "正在连接网易云音乐…" : "搜索歌曲或粘贴链接";
+            hint: "支持单曲、歌单和专辑，实际音质取决于账号权限";
+        }
+        Rectangle { x: 0px; y: parent.height - 94px; width: parent.width; height: 94px; background: #f8f8fa;
+            Rectangle { y: 0px; width: parent.width; height: 1px; background: #dedee2; }
+            Label { x: 18px; y: 10px; height: 30px; text: "音质"; }
+            MusicChoice { x: 54px; y: 10px; width: 124px; value: root.quality-options[root.music-level]; enabled: !root.music-busy;
+                open => { keys.focus(); root.highlighted = root.music-level; root.menu-kind = 2; } }
+            CheckBox { x: 192px; y: 10px; height: 30px; text: "歌词"; checked <=> root.music-lyrics; enabled: !root.music-busy; }
+            CheckBox { x: 260px; y: 10px; height: 30px; text: "封面"; checked <=> root.music-cover; enabled: !root.music-busy; }
+            Rectangle {
+                x: 332px; y: 10px; height: 30px; width: parent.width - 470px;
+                border-radius: 7px; border-width: 1px; border-color: #00000022;
+                background: folder-hit.has-hover && !root.music-busy ? #edf5ff : white;
+                accessible-role: button;
+                accessible-label: "下载路径 " + root.music-directory;
+                accessible-enabled: !root.music-busy;
+                accessible-action-default => { if !root.music-busy { root.choose-directory(); } }
+                Image { x: 9px; width: 17px; height: 17px; source: @image-url("folder.svg"); colorize: #007aff; }
+                Label { x: 33px; width: parent.width - 42px; overflow: elide;
+                    text: root.music-directory == "" ? "选择下载路径" : root.music-directory;
+                    color: root.music-busy ? #88888d : #38383d; }
+                folder-hit := TouchArea { enabled: !root.music-busy; mouse-cursor: pointer; clicked => { root.choose-directory(); } }
+            }
+            Action { x: parent.width - 128px; y: 10px; width: 110px; caption: "全部下载"; primary: true;
+                ready: !root.music-busy && root.music-tracks.length > 0; tapped => {root.music-save(-1);} }
+            if root.downloading : Rectangle {
+                x: 18px; y: 45px; width: parent.width - 36px; height: 44px;
+                Label { y: 0px; height: 22px; x: 0px; width: parent.width - 240px;
+                    text: root.music-status; overflow: elide; color: #414147; }
+                Label { y: 0px; height: 22px; x: parent.width - 236px; width: 236px;
+                    horizontal-alignment: right; text: root.download-size; color: #55555b; }
+                ProgressIndicator { y: 29px; width: parent.width; height: 6px;
+                    progress: root.download-progress; indeterminate: root.download-progress < 0; }
+            }
+            status-view := ScrollView {
+                visible: !root.downloading;
+                x: 16px; y: 44px; height: 44px; width: parent.width - 32px;
+                viewport-height: max(self.height - 4px, status-text.preferred-height);
+                status-text := Label { width: status-view.width - 20px; height: max(40px,self.preferred-height);
+                    color: #56565e; wrap: char-wrap; text: root.music-status; }
+            }
+        }
+        // Render in the main window so options use its embedded Chinese font.
+        if root.menu-kind != 0 : Rectangle {
+            width: parent.width; height: parent.height;
+            TouchArea { clicked => { root.menu-kind = 0; } }
+            Rectangle {
+                x: root.menu-kind == 1 ? 18px : 54px;
+                y: root.menu-kind == 1 ? 100px : parent.height - 89px - self.height;
+                width: root.menu-kind == 1 ? 116px : 162px; height: root.options.length * 29px + 8px;
+                background: white; border-color: #00000020; border-width: 1px; border-radius: 9px;
+                drop-shadow-color: #00000026; drop-shadow-blur: 12px; drop-shadow-offset-y: 3px;
+                for option[i] in root.options : Rectangle {
+                    x: 4px; y: 4px + i * 29px; width: parent.width - 8px; height: 29px; border-radius: 5px;
+                    background: root.highlighted == i ? #007aff : white;
+                    if i == (root.menu-kind == 1 ? root.music-kind : root.music-level) : Image {
+                        x: 4px; width: 16px; height: 16px; source: @image-url("check.svg"); colorize: root.highlighted == i ? white : #007aff;
+                    }
+                    Label { x: 24px; text: option; font-family: root.ui-font; color: root.highlighted == i ? white : #1d1d1f; }
+                    TouchArea { moved => { root.highlighted = i; } clicked => { root.choose-option(i); } }
+                }
+            }
+        }
+        if root.music-qr-open || root.music-link != "" : Rectangle {
+            width: parent.width; height: parent.height; background: #10101847;
+            TouchArea {}
+            Rectangle { width: root.music-qr-open ? 340px : 520px; height: root.music-qr-open ? 318px : 196px;
+                border-radius: 16px; background: white;
+                Label { x: 22px; y: 18px; height: 24px; text: root.music-qr-open ? "使用网易云音乐扫码登录" : "音频链接"; font-size: 16px; font-weight: 600; }
+                if root.music-qr-open : Image { y: 46px; width: 212px; height: 212px; source: root.music-qr; image-rendering: pixelated; }
+                if !root.music-qr-open : Field { x: 22px; y: 57px; width: 476px; height: 32px; text: root.music-link; read-only: true; }
+                if !root.music-qr-open : Label { x: 22px; y: parent.height - 94px; width: parent.width - 44px; height: 36px; text: root.music-status; wrap: word-wrap; color: #636366; }
+                Action { x: parent.width - 110px; y: parent.height - 50px; width: 88px; caption: root.music-qr-open ? "取消" : "完成"; tapped => {root.music-stop();} }
+            }
+        }
     }
     if popup == 6 : Rectangle {
-        width: parent.width; height: parent.height; background: #16264355;
+        width: parent.width; height: parent.height; background: #10101847;
         TouchArea { clicked => {root.popup = 0;keys.focus();} }
         Rectangle { width: 360px; height: 268px; background: white; border-radius: 16px;
             x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
             TouchArea {}
-            Image { x: 32px; y: 21px; width: 54px; height: 54px; source: @image-url("../assets/Gridbox-128.png"); }
+            Image {
+                x: 32px; y: 21px; width: 54px; height: 54px;
+                source: 1px >= 1.5phx ? @image-url("../assets/Gridbox-108.png") : @image-url("../assets/Gridbox-54.png");
+            }
             Label { x: 100px; y: 27px; text: "方格工具箱  Gridbox"; font-size: 18px; font-weight: 700; }
-            Label { x: 100px; y: 54px; text: "v1.0.1  ·  正式版"; color: #666e7d; }
+            Label { x: 100px; y: 54px; text: "v1.0.2  ·  正式版"; color: #666e7d; }
             AboutSlint { x: 36px; y: 83px; width: 288px; height: 121px; }
             Action { x: 132px; y: 216px; width: 96px; primary: true; caption: "关闭"; tapped => { root.popup = 0;keys.focus(); } }
         }
     }
     if popup == 4 || popup == 5 : Rectangle {
-        width: parent.width; height: parent.height; background: #16264355;
+        width: parent.width; height: parent.height; background: #10101847;
         TouchArea { clicked => {root.popup = 0;keys.focus();} }
         Rectangle { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; width: 548px; height: 318px; border-radius: 15px; background: white;
             TouchArea {}
@@ -330,18 +659,23 @@ export component AppWindow inherits Window {
                     Label { x: 165px; y: 201px; height: 30px; width: 32px; text: root.digits; horizontal-alignment: center; }
                     Action { x: 200px; y: 201px; width: 34px; caption: "+"; ready: root.digits < 8; tapped => {root.digits += 1;root.refresh();} }
                     Label { x: 292px; y: 201px; height: 30px; text: "连接符"; }
-                    LineEdit { x: 356px; y: 200px; height: 32px; width: 167px; text <=> root.separator; edited(v) => {root.separator = v;root.refresh();} }
+                    Field { x: 356px; y: 200px; height: 32px; width: 167px; text <=> root.separator; edited(v) => {root.separator = v;root.refresh();} }
                 }
             }
             if root.popup == 5 : Rectangle {
-                Label { x: 24px; y: 52px; text: "从左到右依次尝试，采用第一个可用的时间。"; color: #626d80; }
-                for opt[i] in root.orders : Action { x: 24px + mod(i,2) * 254px; width: 246px; y: 90px + floor(i / 2) * 52px; height: 40px; caption: opt; primary: root.priority == i; tapped => {root.priority = i;root.variant = i;root.refresh();} }
+                Label { x: 24px; y: 49px; text: "拖动方块调整顺序，从左到右使用第一个可用的时间。"; color: #636366; }
+                PriorityEditor {
+                    x: 24px; y: 90px; order: root.order;
+                    reordered(index) => { root.priority = index; root.variant = index; root.refresh(); }
+                }
+                Action { x: 24px; y: 263px; width: 100px; caption: "恢复默认"; ready: root.priority != 0;
+                    tapped => { root.priority = 0; root.variant = 0; root.refresh(); } }
             }
             Action { x: 434px; y: 263px; width: 89px; primary: true; caption: "完成"; tapped => { root.popup = 0;keys.focus(); } }
         }
     }
     if popup == 3 : Rectangle {
-        width: parent.width; height: parent.height; background: #16264355;
+        width: parent.width; height: parent.height; background: #10101847;
         TouchArea { clicked => { root.popup = 0; keys.focus(); } }
         Rectangle { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; width: 576px; height: 204px; border-radius: 14px; background: white;
             TouchArea {}
@@ -349,8 +683,8 @@ export component AppWindow inherits Window {
             if root.page == 1 && root.mode == 11 : Label { x: 160px; y: 17px; width: 390px; horizontal-alignment: right; color: #47556e; text: "DJI 识别结果  ·  " + root.dji-status; overflow: elide; }
             Label { x: 22px; y: 54px; height: 32px; text: "原名称"; }
             Label { x: 22px; y: 98px; height: 32px; text: "新名称"; }
-            LineEdit { x: 82px; y: 54px; width: 472px; height: 32px; read-only: true; text: root.old-name; }
-            LineEdit { x: 82px; y: 98px; width: 472px; height: 32px; text <=> root.new-name; edited(v) => {root.new-name=v;root.edit-error="";} accepted(v) => {root.new-name=v;root.save-name();} }
+            Field { x: 82px; y: 54px; width: 472px; height: 32px; read-only: true; text: root.old-name; }
+            Field { x: 82px; y: 98px; width: 472px; height: 32px; text <=> root.new-name; edited(v) => {root.new-name=v;root.edit-error="";} accepted(v) => {root.new-name=v;root.save-name();} }
             Label { x: 22px; y: 150px; height: 34px; width: 244px; font-size: 12px; color: root.edit-error == "" ? #687589 : #ba3030; text: root.edit-error == "" ? "应用到预览，确认后才修改磁盘" : root.edit-error; }
             Action { x: 282px; y: 152px; width: 84px; caption: "还原"; tapped => { root.edit-error = root.edit-name(root.old-name,"",true); } }
             Action { x: 376px; y: 152px; width: 84px; caption: "关闭"; tapped => { root.popup = 0; keys.focus(); } }
@@ -358,14 +692,14 @@ export component AppWindow inherits Window {
         }
     }
     if popup == 1 || popup == 2 : Rectangle {
-        width: parent.width; height: parent.height; background: #16264355;
+        width: parent.width; height: parent.height; background: #10101847;
         TouchArea { clicked => { root.popup = 0; } }
         Rectangle { width: 430px; height: 235px; border-radius: 18px; background: white;
             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
             TouchArea {}
             Text { x: 25px; y: 22px; text: root.popup == 1 ? "使用说明" : "确认重命名？"; color: #192339; font-weight: 700; font-size: 20px; }
             Text { x: 25px; y: 65px; width: 380px; wrap: word-wrap; color: #566279;
-                text: root.page == 3 ? "每行一个新名称，空行忽略。可拖入同目录文件或一个目录。重命名前创建完整备份。恢复时选择原文件夹，将使用最近一份可校验的备份。只恢复名称，文件丢失或内容变化时请检查备份。" : root.page == 0 ? "按 1、2 或 3 进入工具。可拖入同一目录的文件。确认后将修改磁盘名称。行序支持备份恢复，其他工具仅支持本次操作撤销。" : root.popup == 1 && root.page == 1 ? (root.mode == 5 ? "模板支持 {original}、{index}、{date}、{year}、{month}、{day}、{time}、{camera}、{model}、{lens}、{iso}。缺失的设备字段留空。\n序号填 1,3 表示从 001 开始。" : root.mode == 4 ? "示例：用 ^([A-Z]+)_([0-9]+) 匹配 IMG_0421，替换为 $2_$1 得到 0421_IMG。Rust 正则不支持环视。无匹配时保留原名。" : "左侧切换命名规则，重名时可自动添加 _01 等编号。时间格式支持 yyyy、MM、dd、HH、mm、ss。未识别的项目保留原名。确认后会修改磁盘文件名。") : root.popup == 1 ? "文件夹可同时删除开头和末尾的字符。填 0 表示该端不删除，至少保留一个字符。仅改变名称，不删除文件夹。\n\n确认后修改磁盘名称，返回首页后撤销记录清空。" : root.summary + "。"; }
+                text: root.page == 3 ? "每行一个新名称，空行忽略。可拖入同目录文件或一个目录。重命名后可撤销上一次操作，返回首页后撤销记录清空。" : root.popup == 1 && root.page == 1 ? (root.mode == 5 ? "模板支持 {original}、{index}、{date}、{year}、{month}、{day}、{time}、{camera}、{model}、{lens}、{iso}。缺失的设备字段留空。\n序号填 1,3 表示从 001 开始。" : root.mode == 4 ? "示例：用 ^([A-Z]+)_([0-9]+) 匹配 IMG_0421，替换为 $2_$1 得到 0421_IMG。Rust 正则不支持环视。无匹配时保留原名。" : "左侧切换命名规则，重名时可自动添加 _01 等编号。时间格式支持 YYYY、MM、DD、HH、MI、SS（MM 表示月份，MI 表示分钟）。未识别的项目保留原名。确认后会修改磁盘文件名。") : root.popup == 1 ? "文件夹可同时删除开头和末尾的字符。填 0 表示该端不删除，至少保留一个字符。仅改变名称，不删除文件夹。\n\n确认后修改磁盘名称，返回首页后撤销记录清空。" : root.summary + "。"; }
             if root.popup == 2 : Action { x: 188px; y: 174px; width: 100px; caption: "取消"; tapped => { root.popup = 0; } }
             Action { x: 301px; y: 174px; width: 104px; primary: true; caption: root.popup == 1 ? "知道了" : "确认";
                 tapped => { if root.popup == 2 { root.perform(0); } root.popup = 0; } }
@@ -373,7 +707,7 @@ export component AppWindow inherits Window {
     }
 
     if popup >= 7 : Rectangle {
-        width: parent.width; height: parent.height; background: #16264355;
+        width: parent.width; height: parent.height; background: #10101847;
         TouchArea {}
         Rectangle {
             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
@@ -390,10 +724,10 @@ export component AppWindow inherits Window {
                 Label { y: 115px; width: parent.width; height: 22px; horizontal-alignment: right; text: root.detail-text; color: #475569; font-size: 12px; }
                 Label { x: 0px; y: 148px; font-size: 12px; color: #657389; text: root.percent == 100 ? "操作成功" : "处理期间请勿关闭程序或移动文件。"; }
             }
-            if root.popup != 8 : TextEdit { x: 22px; y: 56px; width: 496px; height: 164px; read-only: true; text: root.notice; }
+            if root.popup != 8 : MultiField { x: 22px; y: 56px; width: 496px; height: 164px; read-only: true; text: root.notice; }
             if root.show-verify : CheckBox { x: 24px; y: 227px; height: 30px; text: "校验文件内容（SHA-256）"; checked <=> root.verify-content; }
             if root.show-verify : Label { x: 25px; y: 262px; height: 24px; color: #657389; font-size: 12px;
-                text: root.verify-content ? "完整读取文件，撤销时比对内容。大文件耗时较长。" : root.page == 3 ? "仍会复制完整备份，撤销时仅比对文件大小和时间。" : "跳过内容读取，撤销时仅比对文件大小和时间。"; }
+                text: root.verify-content ? "完整读取文件，撤销时比对内容。大文件耗时较长。" : "跳过内容读取，撤销时仅比对文件大小和时间。"; }
             if root.popup == 7 : Action {x: 320px; y: parent.height - 52px; width: 90px; caption: "取消"; tapped => {root.perform(-1);} }
             if root.popup != 8 : Action {x: 422px; y: parent.height - 52px; width: 96px; primary: true; caption: root.popup == 7 ? "确认" : "关闭"; tapped => {if root.popup == 7 {root.perform(3);} else {root.popup=0;}} }
         }

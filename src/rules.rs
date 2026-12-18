@@ -129,10 +129,15 @@ fn time_source(mode: i32, s: &str, info: &Info) -> Option<(NaiveDateTime, &'stat
 }
 fn format_date(t: NaiveDateTime, pattern: &str) -> Result<String> {
     if pattern.trim().is_empty() || pattern.contains('%') {
-        return Err("请填写日期格式，例如 yyyyMMdd_HHmmss");
+        return Err("请填写日期格式，例如 YYYYMMDD_HHMISS");
     }
     let mut f = pattern.to_string();
     for (a, b) in [
+        ("YYYY", "%Y"),
+        ("DD", "%d"),
+        ("MI", "%M"),
+        ("SS", "%S"),
+        // Older patterns distinguish months (MM) and minutes (mm) by case.
         ("yyyy", "%Y"),
         ("MM", "%m"),
         ("dd", "%d"),
@@ -143,7 +148,7 @@ fn format_date(t: NaiveDateTime, pattern: &str) -> Result<String> {
         f = f.replace(a, b)
     }
     if !f.contains('%') {
-        return Err("格式需含 yyyy、MM、dd、HH、mm 或 ss");
+        return Err("格式需含 YYYY、MM、DD、HH、MI 或 SS");
     }
     Ok(t.format(&f).to_string())
 }

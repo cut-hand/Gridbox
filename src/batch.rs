@@ -2,11 +2,10 @@ use crate::{
     invalid,
     rules::{key, parts},
 };
-use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -374,26 +373,17 @@ impl Batch {
         Ok(())
     }
     #[cfg(test)]
-    pub fn execute(&mut self, backup: bool) -> Res<()> {
-        self.run(backup, true, &Activity::default())
+    pub fn execute(&mut self) -> Res<()> {
+        self.run(true, &Activity::default())
     }
-    pub fn run(&mut self, backup: bool, verify: bool, activity: &Activity) -> Res<()> {
+    pub fn run(&mut self, verify: bool, activity: &Activity) -> Res<()> {
         if self.steps.is_empty() {
             return Err("没有待修改项".into());
         }
         // Each file passes through validation, preparation and two atomic moves.
-        // Backup copy and backup verification are separate units when enabled.
-        activity.begin(
-            self.steps.len(),
-            4 + usize::from(backup) + usize::from(backup && verify),
-        );
+        activity.begin(self.steps.len(), 4);
         self.validate(activity)?;
         let token = id();
-        let save = self.dir.join(format!("{BACK}{token}"));
-        if backup {
-            fs::create_dir(&save).map_err(|e| e.to_string())?;
-        }
-        let mut records = vec![];
         for (i, x) in self.steps.iter_mut().enumerate() {
             let p = self.dir.join(&x.old);
             activity.item("准备重命名", i, &x.old);
@@ -410,46 +400,6 @@ impl Batch {
                 };
             }
             activity.advance(false);
-            if backup {
-                activity.item("创建备份", i, &x.old);
-                let copy = save.join(format!("{i}.bin"));
-                let input = File::open(&p).map_err(|e| e.to_string())?;
-                let mut file = OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&copy)
-                    .map_err(|e| e.to_string())?;
-                activity.transfer(input, &mut file)?;
-
-                file.sync_all().map_err(|e| e.to_string())?;
-                drop(file);
-                activity.advance(false);
-                if verify {
-                    activity.item("校验备份", i, &x.old);
-                    if digest(&copy, activity)? != x.hash {
-                        return Err("备份校验失败，已取消".into());
-                    }
-                    activity.advance(false);
-                    records.push(json!([x.old, x.new, x.hash]));
-                } else {
-                    let src = check(&p, false)?;
-                    let dst = check(&copy, false)?;
-                    if src.len() != dst.len() || stamp(&src)? != x.hash {
-                        return Err("备份期间文件发生变化，已取消".into());
-                    }
-                    records.push(json!([x.old, x.new, x.hash, stamp(&dst)?]));
-                }
-            }
-        }
-        if backup {
-            let mut j = File::create_new(save.join("journal.json")).map_err(|e| e.to_string())?;
-            j.write_all(
-                json!({"gridbox":if verify {1}else{2},"records":records})
-                    .to_string()
-                    .as_bytes(),
-            )
-            .and_then(|_| j.sync_all())
-            .map_err(|e| e.to_string())?;
         }
         let mut history: Vec<(PathBuf, PathBuf)> = vec![];
         for stage in 0..2 {
@@ -484,65 +434,6 @@ impl Batch {
             }
         }
         Ok(())
-    }
-    #[cfg(test)]
-    pub fn restore(dir: &Path, save: &Path) -> Res<Self> {
-        Self::read_backup(dir, save, &Activity::default())
-    }
-    pub fn read_backup(dir: &Path, save: &Path, activity: &Activity) -> Res<Self> {
-        let err = "请选择本目录下由 Gridbox 创建的行序备份";
-        if save.parent() != Some(dir)
-            || !save
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .starts_with(BACK)
-        {
-            return Err(err.into());
-        }
-        check(save, true)?;
-        let path = save.join("journal.json");
-        if check(&path, false)?.len() > 16_777_216 {
-            return Err(err.into());
-        }
-        let doc: Value =
-            serde_json::from_reader(File::open(path).map_err(|_| err)?).map_err(|_| err)?;
-        let quick = doc["gridbox"] == 2;
-        if !quick && doc["gridbox"] != 1 {
-            return Err(err.into());
-        }
-        let mut steps = vec![];
-        let records = doc["records"].as_array().ok_or(err)?;
-        activity.begin(records.len(), 2);
-        for (i, x) in records.iter().enumerate() {
-            activity.item("检查历史备份", i, x[0].as_str().ok_or(err)?);
-            let hash = x[2].as_str().ok_or(err)?.to_owned();
-            let p = save.join(format!("{i}.bin"));
-            let m = check(&p, false)?;
-            if quick {
-                if !hash.starts_with("meta:") || stamp(&m)? != x[3].as_str().ok_or(err)? {
-                    return Err("备份信息不匹配".into());
-                }
-            } else if hash.len() != 64
-                || !hash.bytes().all(|c| c.is_ascii_hexdigit())
-                || digest(&p, activity)? != hash
-            {
-                return Err("备份文件校验失败".into());
-            }
-            activity.advance(false);
-            steps.push(Step {
-                old: x[1].as_str().ok_or(err)?.into(),
-                new: x[0].as_str().ok_or(err)?.into(),
-                hash,
-            });
-        }
-        let b = Self {
-            dir: dir.to_owned(),
-            steps,
-            folder: false,
-        };
-        b.validate(activity)?;
-        Ok(b)
     }
 }
 
@@ -592,35 +483,21 @@ mod tests {
         let activity = Activity::default();
         let read = || activity.bytes.load(std::sync::atomic::Ordering::Relaxed);
         let mut job = make();
-        job.run(false, false, &activity).unwrap();
-        job.reversed().run(false, false, &activity).unwrap();
+        job.run(false, &activity).unwrap();
+        job.reversed().run(false, &activity).unwrap();
         assert_eq!(read(), 0);
         let mut verified = make();
-        verified.run(false, true, &activity).unwrap();
+        verified.run(true, &activity).unwrap();
         assert_eq!(read(), bytes);
-        verified.reversed().run(false, false, &activity).unwrap();
+        verified.reversed().run(false, &activity).unwrap();
         assert_eq!(read(), bytes * 2);
-        let mut backed = make();
-        backed.run(true, false, &activity).unwrap();
-        assert_eq!(read(), bytes * 3);
-        let save = fs::read_dir(&dir)
-            .unwrap()
-            .flatten()
-            .find(|e| e.path().is_dir())
-            .unwrap()
-            .path();
-        Batch::read_backup(&dir, &save, &activity)
-            .unwrap()
-            .run(false, false, &activity)
-            .unwrap();
-        assert_eq!(read(), bytes * 3);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         let mut quick = make();
-        quick.run(false, false, &activity).unwrap();
+        quick.run(false, &activity).unwrap();
         fs::write(&b, "modified").unwrap();
-        assert!(quick.reversed().run(false, false, &activity).is_err());
-        assert!(Batch::restore(&dir, &save).is_err());
+        assert!(quick.reversed().run(false, &activity).is_err());
         fs::write(&a, "occupied").unwrap();
-        assert!(make().run(false, false, &activity).is_err());
+        assert!(make().run(false, &activity).is_err());
         assert_eq!(fs::read(&b).unwrap(), b"modified");
         fs::remove_dir_all(dir).unwrap();
     }
@@ -637,7 +514,7 @@ mod tests {
         assert_eq!(plan("x")[1].1, "名称不足");
     }
     #[test]
-    fn swap_recover_and_protect() {
+    fn swap_undo_and_protect() {
         let dir = std::env::temp_dir().join(format!("gridbox-test-{}", id()));
         fs::create_dir(&dir).unwrap();
         let a = dir.join("a");
@@ -649,28 +526,22 @@ mod tests {
             folder: false,
             steps: vec![step("a", "b")],
         };
-        assert!(job.execute(false).is_err());
+        assert!(job.execute().is_err());
         job.steps.push(step("b", "a"));
-        job.execute(true).unwrap();
+        job.execute().unwrap();
         assert_eq!(fs::read(&b).unwrap(), b"A");
-        let save = fs::read_dir(&dir)
-            .unwrap()
-            .flatten()
-            .find(|e| e.path().is_dir())
-            .unwrap()
-            .path();
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
         fs::write(&a, "changed").unwrap();
-        assert!(job.reversed().execute(false).is_err());
-        assert!(Batch::restore(&dir, &save).is_err());
+        assert!(job.reversed().execute().is_err());
         fs::write(&a, "B").unwrap();
-        Batch::restore(&dir, &save).unwrap().execute(false).unwrap();
+        job.reversed().execute().unwrap();
         assert_eq!(fs::read(&a).unwrap(), b"A");
         assert_eq!(fs::read(&b).unwrap(), b"B");
         fs::create_dir(dir.join("旅行")).unwrap();
         job.folder = true;
         job.steps = vec![step("旅行", "旅途")];
-        job.execute(false).unwrap();
-        job.reversed().execute(false).unwrap();
+        job.execute().unwrap();
+        job.reversed().execute().unwrap();
         assert!(dir.join("旅行").is_dir());
         fs::remove_dir_all(dir).unwrap();
     }

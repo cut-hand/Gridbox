@@ -2,7 +2,14 @@ use std::{env, path::PathBuf, process::Command};
 
 fn main() {
     let config = slint_build::CompilerConfiguration::new()
-        .with_style("fluent-light".into())
+        .with_style(
+            if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+                "cupertino-light"
+            } else {
+                "fluent-light"
+            }
+            .into(),
+        )
         .embed_resources(slint_build::EmbedResourcesKind::EmbedFiles);
     slint_build::compile_with_config("ui/main.slint", config).unwrap();
     if env::var("CARGO_CFG_TARGET_OS").unwrap() != "windows" {
